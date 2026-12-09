@@ -1,0 +1,58 @@
+# Freestage + MediaMTX on one host.
+#
+#   cp .env.example .env    # fill in FREESTAGE_PUBLIC_URL, INGEST_HOST, MEDIAMTX_SECRET
+#   docker compose up -d
+#   docker compose logs freestage | grep "setup code"
+#
+# Only ingest (RTMP, SRT, WebRTC/UDP) and the web port are published. MediaMTX's
+# HLS, WebRTC signalling, API and playback servers stay on the compose network:
+# viewers reach media through freestage, which checks access and meters delivery.
+
+services:
+  freestage:
+    # `docker compose up` pulls the published image; with --build, or when no
+    # image is published, it builds from this checkout.
+    build: .
+    image: ${FREESTAGE_IMAGE:-registry.invalid/owner/freestage}:${FREESTAGE_VERSION:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      FREESTAGE_DATA_DIR: /data
+      FREESTAGE_INTERNAL_URL: http://freestage:8080
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_HLS_URL: http://mediamtx:8888
+      MEDIAMTX_WEBRTC_URL: http://mediamtx:8889
+      MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
+    volumes:
+      - freestage-data:/data
+    ports:
+      # For your own TLS proxy on this host, so only the proxy can reach it
+      # (FREESTAGE_TRUST_PROXY trusts whoever connects here). Set FREESTAGE_BIND
+      # in .env to listen elsewhere. For built-in HTTPS instead, set
+      # FREESTAGE_ACME_DOMAIN and publish "80:80" and "443:443".
+      - "${FREESTAGE_BIND:-127.0.0.1}:8080:8080"
+    depends_on:
+      - mediamtx
+
+  mediamtx:
+    # The -ffmpeg variant is needed for audio-only renditions and for sound in
+    # real-time mode when the encoder sends AAC (OBS over RTMP does).
+    image: bluenviron/mediamtx:1.22.1-ffmpeg
+    restart: unless-stopped
+    environment:
+      # Secrets come from .env rather than the config file. Both values are
+      # required: with an empty secret MediaMTX would refuse every publish.
+      MTX_AUTHHTTPADDRESS: http://freestage:8080/internal/mediamtx/auth?secret=${MEDIAMTX_SECRET:?set MEDIAMTX_SECRET in .env (openssl rand -hex 24)}
+      MTX_HLSCDNSECRET: ${MEDIAMTX_SECRET:?set MEDIAMTX_SECRET in .env (openssl rand -hex 24)}
+      MTX_WEBRTCADDITIONALHOSTS: ${INGEST_HOST:?set INGEST_HOST in .env to the address encoders and viewers reach}
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+      - recordings:/recordings
+    ports:
+      - "1935:1935"       # RTMP ingest
+      - "8890:8890/udp"   # SRT ingest
+      - "8189:8189/udp"   # WebRTC media (real-time playback, browser go-live)
+
+volumes:
+  freestage-data:
+  recordings:

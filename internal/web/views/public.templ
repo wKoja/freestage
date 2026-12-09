@@ -1,0 +1,444 @@
+package views
+
+import (
+	"freestage/internal/live"
+	"freestage/internal/store"
+)
+
+templ Home(p Page, d HomeData) {
+	@publicLayout(p) {
+		<div class="wrap">
+			<section class="hero">
+				if n := liveCount(d.Channels); n > 0 {
+					<p class="status-line"><span class="lamp lamp-onair"></span><span class="micro">{ itoa(n) } on air now</span></p>
+				}
+				<h1><span class="staged">{ p.Site.Name }</span></h1>
+				if p.Site.Tagline != "" {
+					<p>{ p.Site.Tagline }</p>
+				}
+				if p.Site.Payments && len(d.Tiers) > 0 {
+					<div class="row">
+						<a class="btn btn-primary" href="/membership">Become a member</a>
+						if p.User == nil {
+							<a class="btn" href="/signup">Create a free account</a>
+						}
+					</div>
+				}
+			</section>
+			<section class="section">
+				<h2>Channels</h2>
+				if len(d.Channels) > 0 {
+					<ul class="rundown">
+						for _, c := range d.Channels {
+							@channelCue(c)
+						}
+					</ul>
+				} else {
+					<div class="panel empty">
+						<h3>Nothing here yet</h3>
+						<p>
+							if p.isAdmin() {
+								<a href="/studio/channels/new">Create your first channel</a> to get an ingest URL.
+							} else {
+								Check back soon.
+							}
+						</p>
+					</div>
+				}
+			</section>
+			if len(d.Replays) > 0 {
+				<section class="section">
+					<h2>Latest replays</h2>
+					@replayGrid(d.Replays)
+				</section>
+			}
+			if p.Site.About != "" {
+				<section class="section">
+					<div class="panel pad">
+						<span class="micro">About</span>
+						for _, para := range paragraphs(p.Site.About) {
+							<p>{ para }</p>
+						}
+					</div>
+				</section>
+			}
+		</div>
+	}
+}
+
+templ Channel(p Page, d ChannelData) {
+	@publicLayout(p.With("hls.min.js", "player.js", "chat.js")) {
+		<div class="wrap">
+			<div class={ "watch", templ.KV("has-chat", d.Chat) }>
+				<div>
+					if d.CanWatch {
+						@player(d.Channel, d.Status, "live", 0, 0)
+					} else {
+						@locked(d.Channel, p.User)
+					}
+					<div class="section stack">
+						<div class="row row-between">
+							<h1>{ d.Channel.Title }</h1>
+							switch d.Channel.Access {
+								case store.AccessMembers:
+									<span class="badge badge-accent">
+										Members
+										if d.Channel.RequiredTierName != "" {
+											· { d.Channel.RequiredTierName }+
+										}
+									</span>
+								case store.AccessPrivate:
+									<span class="badge">Private · staff only</span>
+							}
+						</div>
+						for _, para := range paragraphs(d.Channel.Description) {
+							<p class="dim">{ para }</p>
+						}
+						if p.isAdmin() {
+							<p class="small"><a href={ templ.SafeURL("/studio/channels/" + itoa(d.Channel.ID)) }>Open in studio</a></p>
+						}
+					</div>
+				</div>
+				if d.Chat {
+					<aside class="panel chat" data-chat data-slug={ d.Channel.Slug } aria-label="Chat">
+						<div class="panel-head"><h2>Chat</h2><span class="micro">Live</span></div>
+						<div class="chat-log" role="log" aria-live="polite"></div>
+						<p class="chat-note" hidden></p>
+						<form class="chat-form" hidden autocomplete="off">
+							<label class="sr-only" for="chat-input">Message</label>
+							<input id="chat-input" type="text" maxlength="500" placeholder="Say something…" enterkeyhint="send"/>
+							<button class="btn btn-primary" type="submit">Send</button>
+						</form>
+					</aside>
+				}
+			</div>
+			if !d.CanWatch && len(d.Tiers) > 0 && p.Site.Payments {
+				<section class="section">
+					<h2>Membership</h2>
+					<div class="tiers">
+						for _, t := range d.Tiers {
+							@tierCard(t, nil)
+						}
+					</div>
+				</section>
+			}
+			if len(d.Replays) > 0 {
+				<section class="section">
+					<h2>Replays</h2>
+					@replayGrid(d.Replays)
+				</section>
+			}
+		</div>
+	}
+}
+
+templ Replay(p Page, d ReplayData) {
+	@publicLayout(p.With("player.js")) {
+		<div class="wrap">
+			<div class="watch">
+				<div>
+					if d.CanWatch {
+						@player(d.Channel, live.Status{}, "replay", d.Broadcast.ID, d.Parts)
+					} else {
+						@locked(d.Channel, p.User)
+					}
+					<div class="section stack">
+						<p class="row"><span class="badge">Replay</span><span class="timecode" title={ Duration(d.Broadcast.Duration()) }>{ timecode(d.Broadcast.Duration()) }</span><span class="micro">{ date(d.Broadcast.StartedAt) }</span></p>
+						<h1>{ p.Title }</h1>
+						<p><a href={ templ.SafeURL("/c/" + d.Channel.Slug) }>← { d.Channel.Title }</a></p>
+						if p.User.IsStaff() && d.Broadcast.ReplayState != store.ReplayPublished {
+							<p class="badge badge-warn">Hidden from viewers</p>
+						}
+					</div>
+				</div>
+			</div>
+			if len(d.More) > 0 {
+				<section class="section">
+					<h2>More from { d.Channel.Title }</h2>
+					@replayGrid(d.More)
+				</section>
+			}
+		</div>
+	}
+}
+
+templ Embed(p Page, d EmbedData) {
+	@bareLayout(p.With("hls.min.js", "player.js")) {
+		if d.CanWatch {
+			@player(d.Channel, d.Status, "live", 0, 0)
+		} else {
+			<div class="player"><div class="player-state"><div><h3>Members only</h3><p>Watch on the site to sign in.</p></div></div></div>
+		}
+		<a class="embed-link" href={ templ.SafeURL("/c/" + d.Channel.Slug) } target="_blank" rel="noopener">{ p.Site.Name } ↗</a>
+	}
+}
+
+templ Membership(p Page, d MembershipData) {
+	@publicLayout(p) {
+		<div class="wrap">
+			<section class="hero">
+				<span class="micro">Membership</span>
+				<h1>Support { p.Site.Name }</h1>
+				<p>
+					Members unlock members-only streams and their replays, and keep this independent.
+					if d.Current != nil {
+						You're a <strong>{ d.Current.TierName }</strong> member — thank you.
+					}
+				</p>
+			</section>
+			<section class="section">
+				if !p.Site.Payments {
+					<div class="panel empty"><h3>Memberships aren't open yet</h3><p>Check back soon.</p></div>
+				} else if len(d.Tiers) > 0 {
+					<div class="tiers">
+						for _, t := range d.Tiers {
+							@tierCard(t, d.Current)
+						}
+					</div>
+					<p class="small faint center section">Payments are processed by Stripe. Cancel any time from your account.</p>
+					@consent(p.Site, "joining")
+				} else {
+					<div class="panel empty"><h3>No tiers yet</h3><p>Check back soon.</p></div>
+				}
+			</section>
+		</div>
+	}
+}
+
+// consent says what people agree to by signing up or paying, when the site
+// has written terms or a privacy policy.
+templ consent(s Site, doing string) {
+	if s.Terms != "" && s.Privacy != "" {
+		<p class="small dim center">By { doing } you agree to the <a href="/terms">terms</a> and acknowledge the <a href="/privacy">privacy policy</a>.</p>
+	} else if s.Terms != "" {
+		<p class="small dim center">By { doing } you agree to the <a href="/terms">terms</a>.</p>
+	} else if s.Privacy != "" {
+		<p class="small dim center">How your data is used: <a href="/privacy">privacy policy</a>.</p>
+	}
+}
+
+// Policy is the terms or the privacy policy, as written in the studio.
+templ Policy(p Page, heading, text string) {
+	@publicLayout(p) {
+		<div class="wrap">
+			<article class="section prose">
+				<h1>{ heading }</h1>
+				for _, para := range paragraphs(text) {
+					<p>{ para }</p>
+				}
+			</article>
+		</div>
+	}
+}
+
+templ authPage(p Page) {
+	@publicLayout(p) {
+		<div class="wrap auth">
+			{ children... }
+		</div>
+	}
+}
+
+templ Signup(p Page, f Form) {
+	@authPage(p) {
+		<h1>Create an account</h1>
+		<p class="dim">Free. Chat with the community, get notified when we go live, and join as a member whenever you like.</p>
+		<form class="form" method="post" action="/signup">
+			@errorBox(f.Error)
+			<input type="hidden" name="next" value={ f.Next }/>
+			<label class="field"><span>Name</span><input type="text" name="name" value={ f.Value("name") } autocomplete="name" maxlength="80" placeholder="How you'll appear in chat"/></label>
+			<label class="field"><span>Email</span><input type="email" name="email" value={ f.Value("email") } autocomplete="email" required/></label>
+			<label class="field"><span>Password</span><input type="password" name="password" autocomplete="new-password" minlength="10" required/><span class="hint">At least 10 characters. A few random words works well.</span></label>
+			<button class="btn btn-primary btn-block" type="submit">Create account</button>
+			@consent(p.Site, "creating an account")
+			<p class="small dim center">Already have one? <a href={ templ.SafeURL(withNext("/login", f.Next)) }>Log in</a></p>
+		</form>
+	}
+}
+
+templ Login(p Page, f Form) {
+	@authPage(p) {
+		<h1>Log in</h1>
+		<form class="form" method="post" action="/login">
+			@errorBox(f.Error)
+			<input type="hidden" name="next" value={ f.Next }/>
+			<label class="field"><span>Email</span><input type="email" name="email" value={ f.Value("email") } autocomplete="email" required autofocus/></label>
+			<label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required/></label>
+			<button class="btn btn-primary btn-block" type="submit">Log in</button>
+			<p class="small dim center"><a href="/forgot">Forgot your password?</a> · <a href={ templ.SafeURL(withNext("/signup", f.Next)) }>Create an account</a></p>
+		</form>
+	}
+}
+
+templ Forgot(p Page) {
+	@authPage(p) {
+		<h1>Reset your password</h1>
+		<p class="dim">Enter your email and we'll send a link to choose a new password.</p>
+		<form class="form" method="post" action="/forgot">
+			<label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required autofocus/></label>
+			<button class="btn btn-primary btn-block" type="submit">Send reset link</button>
+			<p class="small dim center"><a href="/login">Back to log in</a></p>
+		</form>
+	}
+}
+
+templ Reset(p Page, token, errMsg string) {
+	@authPage(p) {
+		<h1>Choose a new password</h1>
+		<form class="form" method="post" action={ templ.SafeURL("/reset/" + token) }>
+			@errorBox(errMsg)
+			<label class="field"><span>New password</span><input type="password" name="password" autocomplete="new-password" minlength="10" required autofocus/><span class="hint">At least 10 characters. You'll be signed out everywhere else.</span></label>
+			<button class="btn btn-primary btn-block" type="submit">Save password</button>
+		</form>
+	}
+}
+
+templ Setup(p Page, f Form) {
+	@authPage(p) {
+		<span class="micro">First run</span>
+		<h1>Set up your site</h1>
+		<p class="dim">Create the owner account. The setup code is printed in the server log when Freestage starts — it proves you're the one running this server.</p>
+		<form class="form" method="post" action="/setup">
+			@errorBox(f.Error)
+			<label class="field"><span>Setup code</span><input type="text" name="code" autocomplete="off" autocapitalize="characters" required class="mono"/></label>
+			<label class="field"><span>Site name</span><input type="text" name="site_name" value={ f.Value("site_name") } maxlength="80" placeholder="The name viewers see"/></label>
+			<label class="field"><span>Your name</span><input type="text" name="name" value={ f.Value("name") } autocomplete="name"/></label>
+			<label class="field"><span>Email</span><input type="email" name="email" value={ f.Value("email") } autocomplete="email" required/></label>
+			<label class="field"><span>Password</span><input type="password" name="password" autocomplete="new-password" minlength="10" required/></label>
+			<button class="btn btn-primary btn-block" type="submit">Create owner account</button>
+		</form>
+	}
+}
+
+// Unsubscribe asks before turning go-live emails off: mail scanners fetch
+// every link in a message, and a GET alone must not change anything.
+templ Unsubscribe(p Page) {
+	@authPage(p) {
+		<h1>Stop go-live emails?</h1>
+		<p class="dim">You won't be emailed when { p.Site.Name } goes live. You can turn them back on from your account.</p>
+		<form class="form" method="post">
+			<div class="form-actions"><button class="btn btn-primary" type="submit">Unsubscribe</button></div>
+		</form>
+	}
+}
+
+templ ErrorPage(p Page, heading, text string) {
+	@authPage(p) {
+		<h1>{ heading }</h1>
+		<p class="dim">{ text }</p>
+		<p><a class="btn" href="/">Back to the channels</a></p>
+	}
+}
+
+templ membershipLine(m store.Membership) {
+	<div>
+		<div class="row">
+			<strong>{ m.TierName }</strong>
+			switch  {
+				case m.Source == store.SourceComp:
+					<span class="badge badge-ok">Complimentary</span>
+				case m.Status == "past_due":
+					<span class="badge badge-warn">Payment issue</span>
+				case m.CancelAtPeriodEnd:
+					<span class="badge badge-warn">
+						Ends
+						if m.CurrentPeriodEnd != nil {
+							{ date(*m.CurrentPeriodEnd) }
+						}
+					</span>
+				default:
+					<span class="badge badge-ok">Active</span>
+			}
+		</div>
+		if m.Source == store.SourceStripe {
+			<p class="small dim">
+				{ Money(m.AmountCents, m.Currency) } / { m.Interval }
+				if m.CurrentPeriodEnd != nil && !m.CancelAtPeriodEnd {
+					· renews { date(*m.CurrentPeriodEnd) }
+				}
+			</p>
+		}
+		if m.Source == store.SourceComp && m.CurrentPeriodEnd != nil {
+			<p class="small dim">Until { date(*m.CurrentPeriodEnd) }</p>
+		}
+	</div>
+}
+
+templ Account(p Page, d AccountData) {
+	@publicLayout(p) {
+		<div class="wrap">
+			<div class="section">
+				<h1>Your account</h1>
+				<p class="dim">
+					{ p.User.Email }
+					if !p.User.Verified() {
+						· <span class="badge badge-warn">Unconfirmed</span>
+					}
+				</p>
+			</div>
+			<div class="grid grid-2">
+				<section class="panel pad stack">
+					<h2>Membership</h2>
+					{{ active := false }}
+					for _, m := range d.Memberships {
+						if m.Active(d.Now) {
+							{{ active = true }}
+							@membershipLine(m)
+						}
+					}
+					if !active {
+						<p class="dim">You're not a member yet.</p>
+						if p.Site.Payments {
+							<p><a class="btn btn-primary" href="/membership">See membership</a></p>
+						}
+					}
+					if p.User.StripeCustomerID != "" {
+						<form method="post" action="/account/billing">
+							<button class="btn" type="submit">Manage billing</button>
+							<p class="hint">Change tier, update your card, see invoices or cancel — on Stripe.</p>
+						</form>
+					}
+				</section>
+				<section class="panel pad">
+					<h2>Profile</h2>
+					<form class="form" method="post" action="/account/profile">
+						<label class="field"><span>Name</span><input type="text" name="name" value={ p.User.Name } maxlength="80"/><span class="hint">Shown next to your chat messages.</span></label>
+						<label class="check">
+							<input type="checkbox" name="notify_live" checked?={ p.User.NotifyLive }/>
+							<span>
+								<strong>Email me when a stream starts</strong>
+								<span class="hint">
+									At most one email per channel every few hours.
+									if !p.User.Verified() {
+										Needs a confirmed email.
+									}
+								</span>
+							</span>
+						</label>
+						<div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+					</form>
+					if !p.User.Verified() {
+						<hr/>
+						<form method="post" action="/account/verify"><p class="small dim">Didn't get the confirmation email?</p><button class="btn btn-sm" type="submit">Send it again</button></form>
+					}
+				</section>
+				<section class="panel pad">
+					<h2>Email</h2>
+					<form class="form" method="post" action="/account/email">
+						<label class="field"><span>New email</span><input type="email" name="email" autocomplete="email" required/></label>
+						<label class="field"><span>Current password</span><input type="password" name="password" autocomplete="current-password" required/></label>
+						<div class="form-actions"><button class="btn" type="submit">Change email</button></div>
+					</form>
+				</section>
+				<section class="panel pad">
+					<h2>Password</h2>
+					<form class="form" method="post" action="/account/password">
+						<label class="field"><span>Current password</span><input type="password" name="current" autocomplete="current-password" required/></label>
+						<label class="field"><span>New password</span><input type="password" name="password" autocomplete="new-password" minlength="10" required/></label>
+						<div class="form-actions"><button class="btn" type="submit">Change password</button></div>
+					</form>
+				</section>
+			</div>
+		</div>
+	}
+}

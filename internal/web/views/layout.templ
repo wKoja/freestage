@@ -1,0 +1,259 @@
+package views
+
+templ head(p Page) {
+	<meta charset="utf-8"/>
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+	<title>{ p.title() }</title>
+	<meta name="description" content={ p.description() }/>
+	<meta property="og:type" content="website"/>
+	<meta property="og:site_name" content={ p.Site.Name }/>
+	<meta property="og:title" content={ p.ogTitle() }/>
+	<meta property="og:description" content={ p.description() }/>
+	<meta name="theme-color" content="#e4e5e1" media="(prefers-color-scheme: light)"/>
+	<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)"/>
+	<link rel="icon" href={ p.Static("favicon.svg") } type="image/svg+xml"/>
+	<link rel="preload" href="/static/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin/>
+	<link rel="stylesheet" href={ p.Static("app.css") }/>
+	<link rel="stylesheet" href="/theme.css"/>
+	<script src={ p.Static("theme.js") }></script>
+	<script src={ p.Static("app.js") } defer></script>
+}
+
+templ scripts(p Page) {
+	for _, s := range p.Scripts {
+		<script src={ p.Static(s) } defer></script>
+	}
+}
+
+// brandMark is the square of the site's accent that leads its name.
+templ brandMark() {
+	<span class="brand-mark" aria-hidden="true"></span>
+}
+
+templ header(p Page) {
+	<header class="topbar">
+		<div class="wrap">
+			<a class="brand" href="/">
+				@brandMark()
+				<span>{ p.Site.Name }</span>
+			</a>
+			<nav class="nav" aria-label="Main">
+				<a
+					href="/"
+					if p.Path == "/" {
+						aria-current="page"
+					}
+				>Channels</a>
+				if p.Site.Payments {
+					<a
+						href="/membership"
+						if p.Path == "/membership" {
+							aria-current="page"
+						}
+					>Membership</a>
+				}
+				if p.User != nil {
+					if p.User.IsStaff() {
+						<a href="/studio">Studio</a>
+					}
+					<a
+						href="/account"
+						if p.Path == "/account" {
+							aria-current="page"
+						}
+					>Account</a>
+					<form class="inline-form" method="post" action="/logout"><button type="submit">Log out</button></form>
+				} else {
+					<a href="/login">Log in</a>
+					<a class="btn btn-primary btn-sm" href="/signup">Sign up</a>
+				}
+				<button class="btn btn-ghost btn-icon" type="button" data-theme-toggle aria-label="Toggle light and dark theme">
+					@iconTheme()
+				</button>
+			</nav>
+			<details class="menu">
+				<summary aria-label="Menu">
+					@iconMenu()
+				</summary>
+				<div class="menu-panel">
+					<a href="/">Channels</a>
+					if p.Site.Payments {
+						<a href="/membership">Membership</a>
+					}
+					if p.User != nil {
+						if p.User.IsStaff() {
+							<a href="/studio">Studio</a>
+						}
+						<a href="/account">Account</a>
+						<hr/>
+						<form method="post" action="/logout"><button type="submit">Log out</button></form>
+					} else {
+						<a href="/login">Log in</a>
+						<a href="/signup">Sign up</a>
+					}
+					<hr/>
+					<button type="button" data-theme-toggle>Light or dark theme</button>
+				</div>
+			</details>
+		</div>
+	</header>
+}
+
+// flash shows a message carried across a redirect. The empty container stays
+// in studio pages so htmx actions can show their own messages in it.
+templ flash(f *Flash, wrap bool) {
+	if f != nil {
+		<div class={ "flash", "flash-" + f.Kind, templ.KV("wrap", wrap) } role="status"><p>{ f.Msg }</p></div>
+	}
+}
+
+templ footer(p Page) {
+	<footer class="footer">
+		<div class="wrap">
+			<span>
+				© { p.Site.Name }
+				if p.Site.SupportEmail != "" {
+					· <a href={ templ.SafeURL("mailto:" + p.Site.SupportEmail) }>{ p.Site.SupportEmail }</a>
+				}
+			</span>
+			if p.Site.Terms != "" || p.Site.Privacy != "" {
+				<nav class="footer-links" aria-label="Policies">
+					if p.Site.Terms != "" {
+						<a href="/terms">Terms</a>
+					}
+					if p.Site.Privacy != "" {
+						<a href="/privacy">Privacy</a>
+					}
+				</nav>
+			}
+			if p.SourceURL != "" {
+				<span class="made-with">Streamed with <a href={ templ.URL(p.SourceURL) } rel="noopener"><span class="wordmark" aria-hidden="true"></span><span class="sr-only">Freestage</span></a></span>
+			} else {
+				<span class="made-with">Streamed with <span class="wordmark" aria-hidden="true"></span><span class="sr-only">Freestage</span></span>
+			}
+		</div>
+	</footer>
+}
+
+templ iconMenu() {
+	<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+}
+
+templ iconTheme() {
+	<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"></path></svg>
+}
+
+templ iconPlay() {
+	<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg>
+}
+
+templ iconLock() {
+	<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+}
+
+// publicLayout frames viewer-facing pages.
+templ publicLayout(p Page) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			@head(p)
+		</head>
+		<body>
+			<a class="sr-only" href="#main">Skip to content</a>
+			@header(p)
+			@flash(p.Flash, true)
+			<main id="main">
+				{ children... }
+			</main>
+			@footer(p)
+			@scripts(p)
+		</body>
+	</html>
+}
+
+// studioLayout frames staff pages. It loads htmx, which the studio uses for
+// live panels and in-place actions; every form still works without it.
+templ studioLayout(p Page) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			@head(p)
+			<meta name="robots" content="noindex"/>
+			<meta name="htmx-config" content={ htmxConfig }/>
+			<script src={ p.Static("htmx.min.js") } defer></script>
+		</head>
+		<body class="studio-body">
+			<a class="sr-only" href="#main">Skip to content</a>
+			@header(p)
+			<div class="studio">
+				@studioNav(p)
+				<main id="main" class="studio-main">
+					<div class="wrap">
+						<div id="flash" aria-live="polite">
+							@flash(p.Flash, false)
+						</div>
+						{ children... }
+					</div>
+				</main>
+			</div>
+			@scripts(p)
+		</body>
+	</html>
+}
+
+// bareLayout is for the embeddable player.
+templ bareLayout(p Page) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			@head(p)
+		</head>
+		<body class="embed-body">
+			{ children... }
+			@scripts(p)
+		</body>
+	</html>
+}
+
+templ navLink(p Page, href, section, label string) {
+	<li>
+		<a
+			href={ templ.SafeURL(href) }
+			if p.Section == section {
+				aria-current="page"
+			}
+		>{ label }</a>
+	</li>
+}
+
+templ studioNav(p Page) {
+	<nav class="studio-nav" aria-label="Studio">
+		<ul>
+			@navLink(p, "/studio", "dashboard", "Dashboard")
+			if p.isAdmin() {
+				@navLink(p, "/studio/channels", "channels", "Channels")
+			}
+			@navLink(p, "/studio/broadcasts", "broadcasts", "Broadcasts")
+			@navLink(p, "/studio/members", "members", "Members")
+			if p.isAdmin() {
+				@navLink(p, "/studio/tiers", "tiers", "Tiers")
+			}
+			<li>
+				<a
+					href="/studio/activity"
+					if p.Section == "activity" {
+						aria-current="page"
+					}
+				>
+					Activity
+					if p.Unread > 0 {
+						<span class="count">{ itoa(p.Unread) }</span>
+					}
+				</a>
+			</li>
+			if p.isAdmin() {
+				@navLink(p, "/studio/settings", "settings", "Settings")
+			}
+		</ul>
+	</nav>
+}

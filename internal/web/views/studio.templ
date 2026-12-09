@@ -1,0 +1,1179 @@
+package views
+
+import "freestage/internal/store"
+
+templ pageHead(title string) {
+	<div class="page-head">
+		<div><h1>{ title }</h1></div>
+		{ children... }
+	</div>
+}
+
+templ backHead(href, back, title string) {
+	<div class="page-head">
+		<div><a class="small" href={ templ.SafeURL(href) }>← { back }</a><h1>{ title }</h1></div>
+		{ children... }
+	</div>
+}
+
+// --- Dashboard -------------------------------------------------------------------
+templ Dashboard(p Page, d DashboardData) {
+	@studioLayout(p) {
+		@pageHead(p.Site.Name) {
+			if p.isAdmin() {
+				<a class="btn btn-primary" href="/studio/channels/new">New channel</a>
+			}
+		}
+		if d.Pending > 0 {
+			<section class="panel pad stack" aria-labelledby="setup-h">
+				<h2 id="setup-h">Get set up</h2>
+				<ul class="checklist">
+					for _, c := range d.Checklist {
+						<li class={ templ.KV("done", c.Done) }>
+							<span class="tick"></span>
+							if c.Done {
+								<span>{ c.Text }</span>
+							} else {
+								<a href={ templ.SafeURL(c.Link) }>{ c.Text }</a>
+							}
+						</li>
+					}
+				</ul>
+			</section>
+			<div class="section"></div>
+		}
+		<div class="grid grid-2 grid-4">
+			@onAirStat(d.LiveOverview, false)
+			<div class="panel stat">
+				<span class="micro">Members</span>
+				<span class="value">{ itoa(d.Members.Active) }</span>
+				<span class="sub">
+					{ Money(d.Members.MRRCents, p.Site.Currency) } MRR
+					if d.Members.PastDue > 0 {
+						· { itoa(d.Members.PastDue) } past due
+					}
+				</span>
+			</div>
+			<div class="panel stat">
+				<span class="micro">Revenue · 30 days</span>
+				<span class="value">{ Money(d.Revenue, p.Site.Currency) }</span>
+				<span class="sub">{ itoa(d.Members.Paying) } paying · { itoa(d.Members.Cancelling) } cancelling</span>
+			</div>
+			<div class="panel stat">
+				<span class="micro">Delivered · this month</span>
+				<span class="value">{ Bytes(d.Egress) }</span>
+				if d.Budget > 0 {
+					<meter min="0" max="100" low="80" high="95" optimum="0" value={ itoa(pct(d.Egress, d.Budget)) } aria-label="Share of monthly budget used"></meter>
+					<span class="sub">
+						{ itoa(pct(d.Egress, d.Budget)) }% of { Bytes(d.Budget) }
+						if d.HardCap {
+							· hard cap
+						}
+					</span>
+				} else {
+					<span class="sub">{ hours(d.Month.ViewerSeconds) } watch hours</span>
+				}
+			</div>
+		</div>
+		<div class="section grid grid-2">
+			@liveChannels(p, d.LiveOverview)
+			<section class="panel">
+				<div class="panel-head"><h2>Delivery · last 30 days</h2><span class="micro">{ d.Chart.Total }</span></div>
+				<div class="pad">
+					<svg class="chart" viewBox={ "0 0 " + ftoa(d.Chart.W) + " " + ftoa(d.Chart.H) } role="img" aria-label={ "Bytes delivered per day, last 30 days; peak " + d.Chart.Max }>
+						for _, b := range d.Chart.Bars {
+							<rect x={ ftoa(b.X) } y={ ftoa(b.Y) } width="8" height={ ftoa(b.H) } rx="1.5"><title>{ b.Label }</title></rect>
+						}
+					</svg>
+					<p class="small faint">Peak day { d.Chart.Max } · { hours(d.Month.ViewerSeconds) } watch hours this month</p>
+				</div>
+			</section>
+		</div>
+		<div class="grid grid-2">
+			<section class="panel">
+				<div class="panel-head"><h2>Recent broadcasts</h2><a class="small" href="/studio/broadcasts">All</a></div>
+				if len(d.Broadcasts) > 0 {
+					<table class="table">
+						<tbody>
+							for _, b := range d.Broadcasts {
+								<tr>
+									<td class="primary">{ replayTitle(b) }<div class="small faint">{ datetime(b.StartedAt) }</div></td>
+									<td data-label="Length">
+										if b.EndedAt != nil {
+											{ Duration(b.Duration()) }
+										} else {
+											<span class="badge badge-live">Live</span>
+										}
+									</td>
+									<td data-label="Peak" class="num">{ itoa(b.PeakViewers) }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				} else {
+					<div class="empty"><p>Your broadcasts will show up here.</p></div>
+				}
+			</section>
+			<section class="panel">
+				<div class="panel-head"><h2>Recent payments</h2></div>
+				if len(d.Payments) > 0 {
+					<table class="table">
+						<tbody>
+							for _, pay := range d.Payments {
+								<tr>
+									<td class="primary">
+										if pay.UserEmail != "" {
+											{ pay.UserEmail }
+										} else {
+											<span class="faint">Unknown customer</span>
+										}
+									</td>
+									<td data-label="Amount" class="num">{ Money(pay.AmountCents, pay.Currency) }</td>
+									<td data-label="When" class="num small dim">{ ago(pay.PaidAt) }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				} else {
+					<div class="empty">
+						<p>
+							if p.Site.Payments {
+								No payments yet.
+							} else {
+								Connect Stripe to take payments.
+							}
+						</p>
+					</div>
+				}
+			</section>
+		</div>
+		if len(d.Notes) > 0 {
+			<section class="section">
+				<div class="panel">
+					<div class="panel-head"><h2>Activity</h2><a class="small" href="/studio/activity">All</a></div>
+					@notifications(d.Notes)
+				</div>
+			</section>
+		}
+	}
+}
+
+templ onAirStat(o LiveOverview, oob bool) {
+	<div
+		id="stat-onair"
+		class="panel stat"
+		if oob {
+			hx-swap-oob="true"
+		}
+	>
+		<span class="micro">On air</span>
+		<span class="value">{ itoa(o.LiveChannels) }</span>
+		<span class="sub">{ itoa(o.Viewers) } watching now</span>
+	</div>
+}
+
+// liveChannels refreshes itself every few seconds, with the "On air" figure
+// riding along as an out-of-band swap.
+templ liveChannels(p Page, o LiveOverview) {
+	<section id="live-channels" class="panel" hx-get="/studio/live" hx-trigger="every 10s" hx-swap="outerHTML">
+		<div class="panel-head">
+			<h2>Channels</h2>
+			if p.isAdmin() {
+				<a class="small" href="/studio/channels">Manage</a>
+			}
+		</div>
+		if len(o.Channels) > 0 {
+			<table class="table">
+				<tbody>
+					for _, c := range o.Channels {
+						<tr>
+							<td class="primary">
+								<span class="row">
+									@lamp(c.Status.Live)
+									if p.isAdmin() {
+										<a href={ templ.SafeURL("/studio/channels/" + itoa(c.Channel.ID)) }>{ c.Channel.Title }</a>
+									} else {
+										{ c.Channel.Title }
+									}
+								</span>
+							</td>
+							<td data-label="Status">
+								@liveBadge(c.Status)
+							</td>
+							<td data-label="Access" class="num"><span class="small dim">{ c.Channel.Access }</span></td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		} else {
+			<div class="empty"><p>No channels yet.</p></div>
+		}
+	</section>
+}
+
+// LiveFragment answers the dashboard's poll.
+templ LiveFragment(p Page, o LiveOverview) {
+	@liveChannels(p, o)
+	@onAirStat(o, true)
+}
+
+templ notifications(notes []store.Notification) {
+	<table class="table">
+		<tbody>
+			for _, n := range notes {
+				<tr>
+					<td class="primary">
+						if !n.Read {
+							<span class="lamp lamp-live"></span>
+						}
+						if n.Link != "" {
+							<a href={ templ.SafeURL(n.Link) }>{ n.Body }</a>
+						} else {
+							{ n.Body }
+						}
+					</td>
+					<td data-label="When" class="num small dim">{ ago(n.CreatedAt) }</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+// --- Channels --------------------------------------------------------------------
+templ Channels(p Page, cards []ChannelCard) {
+	@studioLayout(p) {
+		@pageHead("Channels") {
+			<a class="btn btn-primary" href="/studio/channels/new">New channel</a>
+		}
+		if len(cards) > 0 {
+			<div class="panel">
+				<table class="table">
+					<thead><tr><th>Channel</th><th>Status</th><th>Access</th><th>Recording</th><th></th></tr></thead>
+					<tbody>
+						for _, c := range cards {
+							{{ href := templ.SafeURL("/studio/channels/" + itoa(c.Channel.ID)) }}
+							<tr>
+								<td class="primary">
+									<span class="row">
+										@lamp(c.Status.Live)
+										<a href={ href }>{ c.Channel.Title }</a>
+									</span>
+									<div class="small faint mono">/c/{ c.Channel.Slug }</div>
+								</td>
+								<td data-label="Status">
+									@liveBadge(c.Status)
+								</td>
+								<td data-label="Access">
+									{ c.Channel.Access }
+									if c.Channel.RequiredTierName != "" {
+										· { c.Channel.RequiredTierName }+
+									}
+								</td>
+								<td data-label="Recording">
+									if c.Channel.Record {
+										On
+									} else {
+										Off
+									}
+									if c.Channel.AudioRendition {
+										· audio-only { itoa(c.Channel.AudioKbps) }k
+									}
+								</td>
+								<td class="actions num"><a class="btn btn-sm" href={ href }>Open</a></td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		} else {
+			<div class="panel empty">
+				<h3>No channels yet</h3>
+				<p>A channel is a place you broadcast to: it gets its own page, ingest URL and replays.</p>
+				<p><a class="btn btn-primary" href="/studio/channels/new">Create a channel</a></p>
+			</div>
+		}
+	}
+}
+
+templ ChannelNew(p Page, f ChannelForm) {
+	@studioLayout(p) {
+		@backHead("/studio/channels", "Channels", "New channel")
+		<form class="form panel pad" method="post" action="/studio/channels">
+			@channelFields(f)
+			<div class="form-actions"><button class="btn btn-primary" type="submit">Create channel</button><a class="btn btn-ghost" href="/studio/channels">Cancel</a></div>
+		</form>
+	}
+}
+
+templ channelFields(f ChannelForm) {
+	{{ in := f.Input }}
+	@errorBox(f.Error)
+	if f.Channel == nil {
+		<label class="field">
+			<span>Address</span>
+			<input type="text" name="slug" value={ in.Slug } required pattern="[a-z0-9][a-z0-9\-]*" maxlength="40" autocapitalize="none" spellcheck="false" placeholder="morning-show"/>
+			<span class="hint">Lowercase letters, digits and dashes. The channel lives at /c/<em>address</em> — this can't change later.</span>
+		</label>
+	}
+	<label class="field"><span>Title</span><input type="text" name="title" value={ in.Title } required maxlength="100"/></label>
+	<label class="field"><span>Description</span><textarea name="description" maxlength="4000" placeholder="What's this channel about? Shown on its page.">{ in.Description }</textarea></label>
+	<fieldset class="field">
+		<span>Who can watch</span>
+		<div class="choices">
+			<label class="choice"><input type="radio" name="access" value="public" checked?={ in.Access == store.AccessPublic }/><span><strong>Everyone</strong><span class="hint">Anyone with the link, no account needed.</span></span></label>
+			<label class="choice"><input type="radio" name="access" value="members" checked?={ in.Access == store.AccessMembers }/><span><strong>Members</strong><span class="hint">Paying (or complimentary) members. Replays too.</span></span></label>
+			<label class="choice"><input type="radio" name="access" value="private" checked?={ in.Access == store.AccessPrivate }/><span><strong>Staff only</strong><span class="hint">For rehearsals and testing. Hidden from listings.</span></span></label>
+		</div>
+	</fieldset>
+	<label class="field" data-show-when="access=members">
+		<span>Minimum tier</span>
+		<select name="required_tier">
+			<option value="">Any membership</option>
+			for _, t := range f.Tiers {
+				<option value={ itoa(t.ID) } selected?={ in.RequiredTierID != nil && *in.RequiredTierID == t.ID }>
+					{ t.Name } and above
+					if t.ArchivedAt != nil {
+						(archived)
+					}
+				</option>
+			}
+		</select>
+	</label>
+	<label class="field">
+		<span>Chat</span>
+		<select name="chat_mode">
+			<option value="signed_in" selected?={ in.ChatMode == store.ChatSignedIn }>Anyone signed in</option>
+			<option value="members" selected?={ in.ChatMode == store.ChatMembers }>Members only</option>
+			<option value="off" selected?={ in.ChatMode == store.ChatOff }>Off</option>
+		</select>
+	</label>
+	<label class="check"><input type="checkbox" name="record" checked?={ in.Record }/><span><strong>Record broadcasts as replays</strong><span class="hint">Replays get the same access as the channel. You can hide or delete each one.</span></span></label>
+	<label class="check"><input type="checkbox" name="audio_rendition" checked?={ in.AudioRendition }/><span><strong>Offer an audio-only version</strong><span class="hint">Listeners can switch to sound only and use about a tenth of the data. Costs a little CPU while live.</span></span></label>
+	<label class="field">
+		<span>Audio-only bitrate</span>
+		<select name="audio_kbps">
+			for _, b := range f.Bitrates {
+				<option value={ itoa(b) } selected?={ b == in.AudioKbps }>{ itoa(b) } kbps{ bitrateHint(b) }</option>
+			}
+		</select>
+	</label>
+	<label class="field"><span>Order</span><input type="number" name="sort" value={ itoa(in.Sort) } min="0" max="1000"/><span class="hint">Lower numbers are listed first.</span></label>
+}
+
+templ ChannelEdit(p Page, d ChannelEditData) {
+	@studioLayout(p.With("hls.min.js", "player.js")) {
+		{{ ch := d.ChannelStatus.Channel }}
+		<div class="page-head">
+			<div>
+				<a class="small" href="/studio/channels">← Channels</a>
+				<h1 class="row">
+					@lamp(d.Status.Live)
+					{ ch.Title }
+				</h1>
+			</div>
+			<div class="row">
+				<a class="btn" href={ templ.SafeURL("/c/" + ch.Slug) }>View page</a>
+				<a class="btn btn-primary" href={ templ.SafeURL("/studio/channels/" + itoa(ch.ID) + "/go-live") }>Go live from browser</a>
+			</div>
+		</div>
+		<div class="grid grid-2">
+			@ChannelStatusPanel(d.ChannelStatus)
+			<section class="panel">
+				<div class="panel-head"><h2>Encoder settings</h2><span class="micro">Keep the key secret</span></div>
+				<div class="pad kv">
+					<div class="kv-row">
+						<span class="micro">RTMP · OBS “Custom” service — Server</span>
+						@copyField("rtmp", d.Ingest.RTMPServer)
+					</div>
+					<div class="kv-row">
+						<span class="micro">RTMP — Stream key</span>
+						@secretField("rtmpkey", d.Ingest.StreamKey)
+					</div>
+					<details>
+						<summary class="small">SRT and WHIP</summary>
+						<div class="kv section">
+							<div class="kv-row">
+								<span class="micro">SRT — URL (key included)</span>
+								@secretField("srt", d.Ingest.SRT)
+							</div>
+							<div class="kv-row">
+								<span class="micro">WHIP — Server</span>
+								@copyField("whip", d.Ingest.WHIP)
+							</div>
+							<div class="kv-row">
+								<span class="micro">WHIP — Bearer token</span>
+								@secretField("whipkey", d.Ingest.Secret)
+							</div>
+						</div>
+					</details>
+					<form method="post" action={ templ.SafeURL("/studio/channels/" + itoa(ch.ID) + "/rotate-key") } data-confirm="Issue a new stream key? The current one stops working immediately and your encoder will be disconnected.">
+						<button class="btn btn-sm btn-danger" type="submit">Reset stream key</button>
+					</form>
+				</div>
+			</section>
+		</div>
+		<div class="section grid grid-2">
+			<section class="panel">
+				<div class="panel-head"><h2>Settings</h2></div>
+				<form class="form form-wide pad" method="post" action={ templ.SafeURL("/studio/channels/" + itoa(ch.ID)) }>
+					@channelFields(d.ChannelForm)
+					<div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+				</form>
+			</section>
+			<div class="stack">
+				<section class="panel">
+					<div class="panel-head"><h2>Recent broadcasts</h2><a class="small" href="/studio/broadcasts">All</a></div>
+					if len(d.Broadcasts) > 0 {
+						<table class="table">
+							<tbody>
+								for _, b := range d.Broadcasts {
+									<tr>
+										<td class="primary">{ datetime(b.StartedAt) }</td>
+										<td data-label="Length">
+											if b.EndedAt != nil {
+												{ Duration(b.Duration()) }
+											} else {
+												live
+											}
+										</td>
+										<td data-label="Peak" class="num">{ itoa(b.PeakViewers) }</td>
+										<td data-label="Replay" class="num">
+											if b.HasReplay() {
+												<a href={ templ.SafeURL("/c/" + ch.Slug + "/replay/" + itoa(b.ID)) }>Watch</a>
+											} else {
+												<span class="faint">{ b.ReplayState }</span>
+											}
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					} else {
+						<div class="empty"><p>No broadcasts yet.</p></div>
+					}
+				</section>
+				<section class="panel">
+					<div class="panel-head"><h2>Embed</h2></div>
+					<div class="pad kv">
+						<p class="small dim">Put the player on another website (public channels only).</p>
+						@copyField("embed", d.EmbedCode)
+					</div>
+				</section>
+				<section class="panel">
+					<div class="panel-head"><h2>Delete channel</h2></div>
+					<form class="form pad" method="post" action={ templ.SafeURL("/studio/channels/" + itoa(ch.ID) + "/delete") } data-confirm="Delete this channel permanently?">
+						<p class="small dim">Deletes the channel, its chat and broadcast history. Type <code>{ ch.Slug }</code> to confirm.</p>
+						<input type="text" name="confirm" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Channel address"/>
+						<div class="form-actions"><button class="btn btn-danger" type="submit">Delete channel</button></div>
+					</form>
+				</section>
+			</div>
+		</div>
+	}
+}
+
+// ChannelStatusPanel polls the server, which answers 204 (no swap) until the
+// channel's state changes. So the panel flips to the player as soon as the
+// encoder connects, and a playing player is never torn down by a refresh.
+templ ChannelStatusPanel(d ChannelStatus) {
+	{{ id := itoa(d.Channel.ID) }}
+	<section id="channel-status" class="panel" hx-get={ "/studio/channels/" + id + "/status?state=" + d.State() } hx-trigger="every 4s" hx-swap="outerHTML">
+		<div class="panel-head">
+			<h2>Status</h2>
+			switch d.State() {
+				case "live":
+					<span class="badge badge-live">On air</span>
+				case "blocked":
+					<span class="badge badge-warn">Publishing paused</span>
+				default:
+					<span class="badge">Waiting for signal</span>
+			}
+		</div>
+		<div class="pad stack">
+			switch d.State() {
+				case "live":
+					@player(d.Channel, d.Status, "live", 0, 0)
+					<p class="small dim">
+						Incoming: <span class="mono">{ d.Status.Tracks() }</span>
+						if d.Status.Since != nil {
+							· live since <time data-local datetime={ iso(*d.Status.Since) }>{ datetime(*d.Status.Since) }</time>
+						}
+					</p>
+					<form method="post" action={ templ.SafeURL("/studio/channels/" + id + "/end") } data-confirm="End the broadcast? Your encoder will be disconnected and blocked from reconnecting for 5 minutes.">
+						<button class="btn btn-danger" type="submit">End broadcast</button>
+					</form>
+				case "blocked":
+					<p>Publishing is paused until <time data-local datetime={ iso(*d.Channel.PublishBlockedUntil) }>{ datetime(*d.Channel.PublishBlockedUntil) }</time>, so a reconnecting encoder can't restart the stream.</p>
+					<form method="post" action={ templ.SafeURL("/studio/channels/" + id + "/allow") }><button class="btn" type="submit">Allow publishing now</button></form>
+				default:
+					<p class="dim">Start streaming from your encoder with the settings below. This panel switches to the stream within a few seconds.</p>
+					<p class="small faint">For the widest playback compatibility, send H.264 video and AAC audio (OBS defaults). Video is passed through untouched — what you send is what viewers get, so pick a bitrate your audience's connections can handle (4–6 Mbps for 1080p).</p>
+			}
+		</div>
+	</section>
+}
+
+templ GoLive(p Page, d GoLiveData) {
+	@studioLayout(p.With("golive.js")) {
+		@backHead("/studio/channels/"+itoa(d.Channel.ID), d.Channel.Title, "Go live from your browser") {
+			<span class="badge" data-golive-status>Not live</span>
+		}
+		<div class="grid grid-2" data-golive data-endpoint={ "/ingest/whip/" + d.Channel.Slug } data-key={ d.Ingest.Secret }>
+			<div class="stack">
+				<div class="preview"><video playsinline autoplay muted></video></div>
+				<div class="row">
+					<button class="btn" type="button" data-preview>Start preview</button>
+					<button class="btn btn-onair" type="button" data-go disabled>Go live</button>
+					<button class="btn btn-danger" type="button" data-stop hidden>End broadcast</button>
+				</div>
+			</div>
+			<div class="panel pad form form-wide">
+				<label class="field">
+					<span>Source</span>
+					<select name="source">
+						<option value="camera">Camera and microphone</option>
+						<option value="screen">Screen share (with microphone)</option>
+						<option value="audio">Microphone only</option>
+					</select>
+				</label>
+				<label class="field">
+					<span>Quality</span>
+					<select name="quality">
+						<option value="1080">1080p</option>
+						<option value="720" selected>720p</option>
+						<option value="480">480p — weak connections</option>
+					</select>
+				</label>
+				<p class="small dim">Your browser sends straight to this server over WebRTC — no OBS needed. Keep this tab open while you're live. For long shows or multiple sources, a desktop encoder like OBS is more robust.</p>
+				<p class="small faint">Viewers on Safari may need the “Real-time” player mode for browser broadcasts, which send Opus audio.</p>
+			</div>
+		</div>
+	}
+}
+
+// --- Broadcasts ------------------------------------------------------------------
+templ Broadcasts(p Page, d BroadcastsData) {
+	@studioLayout(p) {
+		@pageHead("Broadcasts")
+		if len(d.Broadcasts) > 0 {
+			<div class="panel">
+				<table class="table">
+					<thead><tr><th>Broadcast</th><th>Length</th><th class="num">Peak</th><th class="num">Watch hours</th><th class="num">Delivered</th><th>Replay</th></tr></thead>
+					<tbody>
+						for _, b := range d.Broadcasts {
+							@BroadcastRow(p.isAdmin(), b)
+						}
+					</tbody>
+				</table>
+			</div>
+			<div class="row section">
+				if d.Page > 0 {
+					<a class="btn btn-sm" href={ templ.SafeURL("?page=" + itoa(d.Page-1)) }>← Newer</a>
+				}
+				if d.More {
+					<a class="btn btn-sm" href={ templ.SafeURL("?page=" + itoa(d.Page+1)) }>Older →</a>
+				}
+			</div>
+		} else {
+			<div class="panel empty"><h3>No broadcasts yet</h3><p>Every time a channel goes live it shows up here, with its audience and replay.</p></div>
+		}
+	}
+}
+
+// BroadcastDownload lists the files of a broadcast whose encoder reconnected:
+// MediaMTX recorded each stretch separately.
+templ BroadcastDownload(p Page, d BroadcastDownloadData) {
+	@studioLayout(p) {
+		@backHead("/studio/broadcasts", "Broadcasts", p.Title)
+		<section class="panel">
+			<div class="panel-head"><h2>Recorded in { itoa(len(d.Parts)) } parts</h2></div>
+			<p class="pad small dim">The encoder reconnected during this broadcast, so each stretch was recorded as a file of its own.</p>
+			<table class="table">
+				<thead><tr><th>Part</th><th>Starts</th><th>Length</th><th></th></tr></thead>
+				<tbody>
+					for i, part := range d.Parts {
+						<tr>
+							<td class="primary">Part { itoa(i + 1) }</td>
+							<td data-label="Starts"><time data-local datetime={ iso(part.Start) }>{ datetime(part.Start) }</time></td>
+							<td data-label="Length">{ Duration(part.Length) }</td>
+							<td class="actions"><a class="btn" href={ templ.SafeURL(part.URL) }>Download</a></td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</section>
+	}
+}
+
+// BroadcastRow is one broadcast. Its forms post normally without JavaScript;
+// with htmx they replace just this row.
+templ BroadcastRow(admin bool, b store.Broadcast) {
+	{{ id := itoa(b.ID) }}
+	{{ action := "/studio/broadcasts/" + id }}
+	{{ watch := templ.SafeURL("/c/" + b.ChannelSlug + "/replay/" + id) }}
+	{{ download := templ.SafeURL(action + "/download") }}
+	<tr id={ "broadcast-" + id }>
+		<td class="primary">
+			if admin {
+				<form class="row" method="post" action={ templ.SafeURL(action) } hx-post={ action } hx-target={ "#broadcast-" + id } hx-swap="outerHTML">
+					<input type="text" name="title" value={ b.Title } placeholder={ b.ChannelTitle + " — " + date(b.StartedAt) } maxlength="140" aria-label="Title"/>
+					<button class="btn btn-sm" type="submit">Save</button>
+				</form>
+			} else {
+				{ replayTitle(b) }
+			}
+			<div class="small faint">
+				<a href={ templ.SafeURL("/c/" + b.ChannelSlug) }>{ b.ChannelTitle }</a> · <time data-local datetime={ iso(b.StartedAt) }>{ datetime(b.StartedAt) }</time>
+				if b.Tracks != "" {
+					· <span class="mono">{ b.Tracks }</span>
+				}
+			</div>
+		</td>
+		<td data-label="Length">
+			if b.EndedAt != nil {
+				{ Duration(b.Duration()) }
+			} else {
+				<span class="badge badge-live">Live</span>
+			}
+		</td>
+		<td data-label="Peak" class="num">{ itoa(b.PeakViewers) }</td>
+		<td data-label="Watch hours" class="num">{ hours(b.ViewerSeconds) }</td>
+		<td data-label="Delivered" class="num">{ Bytes(b.BytesOut) }</td>
+		<td data-label="Replay" class="actions">
+			switch  {
+				case b.Recorded && b.EndedAt != nil && !admin:
+					<span class="row">
+						if b.ReplayState == store.ReplayPublished {
+							<a class="btn btn-sm" href={ watch }>Watch</a>
+						} else {
+							<span class="faint small">{ b.ReplayState }</span>
+						}
+						<a class="btn btn-sm" href={ download }>Download</a>
+					</span>
+				case b.Recorded && b.EndedAt != nil:
+					<form class="row" method="post" action={ templ.SafeURL(action) }>
+						if b.ReplayState == store.ReplayPublished {
+							<a class="btn btn-sm" href={ watch }>Watch</a>
+							<button class="btn btn-sm" name="replay" value="hidden" hx-post={ action } hx-target={ "#broadcast-" + id } hx-swap="outerHTML">Hide</button>
+						} else {
+							<a class="btn btn-sm" href={ watch }>Preview</a>
+							<button class="btn btn-sm" name="replay" value="published" hx-post={ action } hx-target={ "#broadcast-" + id } hx-swap="outerHTML">Publish</button>
+						}
+						<a class="btn btn-sm" href={ download }>Download</a>
+						<button class="btn btn-sm btn-danger" name="replay" value="deleted" formnovalidate data-confirm={ deleteReplayConfirm } hx-post={ action } hx-target={ "#broadcast-" + id } hx-swap="outerHTML" hx-confirm={ deleteReplayConfirm }>Delete</button>
+					</form>
+				case b.Recorded:
+					<span class="faint small">Recording…</span>
+				default:
+					<span class="faint small">No replay</span>
+			}
+		</td>
+	</tr>
+}
+
+// FlashOOB replaces the studio's message area alongside an htmx response.
+templ FlashOOB(f Flash) {
+	<div id="flash" aria-live="polite" hx-swap-oob="true">
+		@flash(&f, false)
+	</div>
+}
+
+// --- Tiers ----------------------------------------------------------------------
+templ Tiers(p Page, d TiersData) {
+	@studioLayout(p) {
+		@pageHead("Membership tiers") {
+			if d.Payments {
+				<a class="btn btn-primary" href="/studio/tiers/new">New tier</a>
+			}
+		}
+		if !d.Payments {
+			<div class="panel pad stack">
+				<h2>Connect Stripe to sell memberships</h2>
+				<p class="dim">Members pay you directly, through your own Stripe account — Freestage never touches the money and takes no cut. Set <code>STRIPE_SECRET_KEY</code> and restart; Freestage registers its webhook with Stripe by itself. Details are under <a href="/studio/settings">Settings</a>.</p>
+			</div>
+		}
+		if len(d.Tiers) > 0 {
+			<div class="panel section">
+				<table class="table">
+					<thead><tr><th>Tier</th><th class="num">Rank</th><th class="num">Monthly</th><th class="num">Yearly</th><th>Status</th><th></th></tr></thead>
+					<tbody>
+						for _, t := range d.Tiers {
+							{{ href := templ.SafeURL("/studio/tiers/" + itoa(t.ID)) }}
+							<tr>
+								<td class="primary">
+									<a href={ href }>{ t.Name }</a>
+									if t.Description != "" {
+										<div class="small faint truncate">{ t.Description }</div>
+									}
+								</td>
+								<td data-label="Rank" class="num">{ itoa(t.Rank) }</td>
+								<td data-label="Monthly" class="num">{ Money(t.MonthlyCents, t.Currency) }</td>
+								<td data-label="Yearly" class="num">
+									if t.YearlyCents > 0 {
+										{ Money(t.YearlyCents, t.Currency) }
+									} else {
+										—
+									}
+								</td>
+								<td data-label="Status">
+									if t.ArchivedAt != nil {
+										<span class="badge">Archived</span>
+									} else {
+										<span class="badge badge-ok">For sale</span>
+									}
+								</td>
+								<td class="actions num"><a class="btn btn-sm" href={ href }>Edit</a></td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="small faint">Rank orders tiers: a channel that requires a tier also admits every tier ranked above it.</p>
+		} else if d.Payments {
+			<div class="panel empty"><h3>No tiers yet</h3><p>Most creators start with one tier at $5–10/month and add a higher one later.</p><p><a class="btn btn-primary" href="/studio/tiers/new">Create a tier</a></p></div>
+		}
+	}
+}
+
+templ Tier(p Page, d TierData) {
+	@studioLayout(p) {
+		{{ in := d.Input }}
+		{{ action := "/studio/tiers" }}
+		if d.Tier != nil {
+			{{ action = "/studio/tiers/" + itoa(d.Tier.ID) }}
+		}
+		@backHead("/studio/tiers", "Tiers", p.Title)
+		<div class="grid grid-2">
+			<form class="form form-wide panel pad" method="post" action={ templ.SafeURL(action) }>
+				@errorBox(d.Error)
+				if !d.Payments {
+					<div class="error-box">Stripe isn't configured, so tiers can't be published yet.</div>
+				}
+				<label class="field"><span>Name</span><input type="text" name="name" value={ in.Name } required maxlength="60" placeholder="Supporter"/></label>
+				<label class="field"><span>Short description</span><input type="text" name="description" value={ in.Description } maxlength="200" placeholder="Back the show and watch everything."/></label>
+				<label class="field"><span>Perks</span><textarea name="perks" placeholder={ "One per line\nMembers-only streams\nFull replay archive" }>{ in.Perks }</textarea><span class="hint">One per line. Shown on the membership page.</span></label>
+				<div class="grid grid-2">
+					<label class="field"><span>Monthly price ({ upper(d.Currency) })</span><input type="text" inputmode="decimal" name="monthly" value={ priceValue(in.MonthlyCents, d.Currency) } required placeholder={ priceValue(500, d.Currency) }/></label>
+					<label class="field"><span>Yearly price (optional)</span><input type="text" inputmode="decimal" name="yearly" value={ priceValue(in.YearlyCents, d.Currency) } placeholder={ priceValue(5000, d.Currency) }/></label>
+				</div>
+				<label class="field"><span>Rank</span><input type="number" name="rank" value={ itoa(in.Rank) } min="1" max="100" required/><span class="hint">Higher ranks include access granted to lower ones.</span></label>
+				<div class="form-actions">
+					<button class="btn btn-primary" type="submit" disabled?={ !d.Payments }>
+						if d.Tier != nil {
+							Save
+						} else {
+							Create tier
+						}
+					</button>
+				</div>
+			</form>
+			<div class="stack">
+				<div class="panel pad small dim stack">
+					<h3>How pricing changes work</h3>
+					<p>Stripe prices can't be edited, so a new price is created and the old one retired. Existing members stay on the price they joined at; new members pay the new one.</p>
+					<p>To move everyone to a new price, change it per subscription in your Stripe dashboard.</p>
+				</div>
+				if d.Tier != nil && d.Tier.ArchivedAt == nil {
+					<form class="panel pad stack" method="post" action={ templ.SafeURL("/studio/tiers/" + itoa(d.Tier.ID) + "/archive") } data-confirm="Stop selling this tier? Current members keep it until they cancel.">
+						<h3>Stop selling</h3>
+						<p class="small dim">Archiving removes the tier from the membership page. Nobody loses access.</p>
+						<div><button class="btn btn-danger" type="submit">Archive tier</button></div>
+					</form>
+				}
+			</div>
+		</div>
+	}
+}
+
+// --- Members ---------------------------------------------------------------------
+templ Members(p Page, d MembersData) {
+	@studioLayout(p) {
+		@pageHead("Members") {
+			<span class="small dim">{ itoa(d.Stats.Active) } with access · { itoa(d.Total) } accounts</span>
+		}
+		<form class="row section" method="get" action="/studio/members" role="search" hx-get="/studio/members" hx-target="#member-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="input changed delay:300ms from:input[type=search], change, submit">
+			<input class="grow" type="search" name="q" value={ d.Q } placeholder="Search email or name" aria-label="Search"/>
+			<label class="check"><input type="checkbox" name="staff" value="1" checked?={ d.Staff }/><span>Staff only</span></label>
+			<button class="btn" type="submit">Search</button>
+		</form>
+		@MemberResultsList(d.MemberResults)
+	}
+}
+
+// MemberResultsList is swapped in place as the search box changes.
+templ MemberResultsList(d MemberResults) {
+	<div id="member-results">
+		if len(d.Rows) > 0 {
+			<div class="panel">
+				<table class="table">
+					<thead><tr><th>Account</th><th>Membership</th><th>Role</th><th>Joined</th></tr></thead>
+					<tbody>
+						for _, u := range d.Rows {
+							<tr>
+								<td class="primary"><a href={ templ.SafeURL("/studio/members/" + itoa(u.ID)) }>{ u.DisplayName() }</a><div class="small faint">{ u.Email }</div></td>
+								<td data-label="Membership">
+									if u.TierName != "" {
+										<span class="badge badge-accent">{ u.TierName }</span>
+										if u.Status == "past_due" {
+											<span class="badge badge-warn">past due</span>
+										}
+									} else {
+										<span class="faint">—</span>
+									}
+								</td>
+								<td data-label="Role">
+									if u.Role != store.RoleMember {
+										<span class="badge">{ u.Role }</span>
+									} else {
+										<span class="faint">member</span>
+									}
+									if u.DisabledAt != nil {
+										<span class="badge badge-live">disabled</span>
+									}
+								</td>
+								<td data-label="Joined" class="small dim">{ date(u.CreatedAt) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			<div class="row section">
+				if d.Page > 0 {
+					<a class="btn btn-sm" href={ templ.SafeURL(d.pageURL(d.Page - 1)) }>← Previous</a>
+				}
+				if d.More {
+					<a class="btn btn-sm" href={ templ.SafeURL(d.pageURL(d.Page + 1)) }>Next →</a>
+				}
+			</div>
+		} else {
+			<div class="panel empty">
+				<h3>
+					if d.Q != "" {
+						No matches
+					} else {
+						No accounts yet
+					}
+				</h3>
+				<p>People appear here when they sign up to chat, follow or join.</p>
+			</div>
+		}
+	</div>
+}
+
+templ Member(p Page, d MemberData) {
+	@studioLayout(p) {
+		{{ m := d.Member }}
+		{{ base := "/studio/members/" + itoa(m.ID) }}
+		<div class="page-head">
+			<div>
+				<a class="small" href="/studio/members">← Members</a>
+				<h1>{ m.DisplayName() }</h1>
+				<p class="dim">
+					{ m.Email } ·
+					if m.Verified() {
+						confirmed
+					} else {
+						unconfirmed
+					}
+					· joined { date(m.CreatedAt) }
+				</p>
+			</div>
+			<div class="row">
+				if m.Role != store.RoleMember {
+					<span class="badge">{ m.Role }</span>
+				}
+				if m.DisabledAt != nil {
+					<span class="badge badge-live">Disabled</span>
+				}
+			</div>
+		</div>
+		<div class="grid grid-2">
+			<section class="panel">
+				<div class="panel-head"><h2>Memberships</h2></div>
+				if len(d.Memberships) > 0 {
+					<table class="table">
+						<tbody>
+							for _, ms := range d.Memberships {
+								<tr>
+									<td class="primary">
+										{ ms.TierName }
+										<span class="small faint">
+											·
+											if ms.Source == store.SourceComp {
+												complimentary
+											} else {
+												{ Money(ms.AmountCents, ms.Currency) }/{ ms.Interval }
+											}
+										</span>
+										if ms.Note != "" {
+											<div class="small faint">{ ms.Note }</div>
+										}
+									</td>
+									<td data-label="Status">
+										if ms.Active(d.Now) {
+											<span class="badge badge-ok">{ ms.Status }</span>
+										} else {
+											<span class="badge">{ ms.Status }</span>
+										}
+										if ms.CancelAtPeriodEnd {
+											<span class="badge badge-warn">cancelling</span>
+										}
+									</td>
+									<td data-label="Until" class="small dim">
+										if ms.CurrentPeriodEnd != nil {
+											{ date(*ms.CurrentPeriodEnd) }
+										} else {
+											—
+										}
+									</td>
+									<td class="actions num">
+										if ms.Source == store.SourceComp && ms.Active(d.Now) && p.isAdmin() {
+											<form method="post" action={ templ.SafeURL(base + "/revoke/" + itoa(ms.ID)) } data-confirm="Revoke this complimentary membership?"><button class="btn btn-sm btn-danger" type="submit">Revoke</button></form>
+										}
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				} else {
+					<div class="empty"><p>No memberships.</p></div>
+				}
+				<p class="small faint pad">Paid memberships are managed in Stripe: refunds, cancellations and plan changes there are mirrored here automatically.</p>
+			</section>
+			<div class="stack">
+				if p.isAdmin() && len(d.Tiers) > 0 {
+					<section class="panel">
+						<div class="panel-head"><h2>Give complimentary access</h2></div>
+						<form class="form form-wide pad" method="post" action={ templ.SafeURL(base + "/comp") }>
+							<label class="field">
+								<span>Tier</span>
+								<select name="tier">
+									for _, t := range d.Tiers {
+										<option value={ itoa(t.ID) }>{ t.Name }</option>
+									}
+								</select>
+							</label>
+							<label class="field"><span>Until (optional)</span><input type="date" name="until"/><span class="hint">Leave empty for no end date.</span></label>
+							<label class="field"><span>Note</span><input type="text" name="note" maxlength="200" placeholder="Guest, collaborator, giveaway winner…"/></label>
+							<div class="form-actions"><button class="btn" type="submit">Grant access</button></div>
+						</form>
+					</section>
+				}
+				if !m.IsStaff() {
+					<section class="panel">
+						<div class="panel-head">
+							<h2>Chat</h2>
+							if m.ChatBanned(d.Now) {
+								<span class="badge badge-live">Banned until { date(*m.ChatBannedUntil) }</span>
+							}
+						</div>
+						<form class="row pad" method="post" action={ templ.SafeURL(base + "/chat-ban") }>
+							if m.ChatBanned(d.Now) {
+								<button class="btn" type="submit" name="days" value="0">Lift ban</button>
+							} else {
+								<select name="days" aria-label="Ban length"><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option><option value="3650">Permanently</option></select>
+								<button class="btn btn-danger" type="submit">Ban from chat</button>
+							}
+						</form>
+					</section>
+				}
+				if p.User.IsOwner() {
+					<section class="panel">
+						<div class="panel-head"><h2>Role</h2></div>
+						<form class="row pad" method="post" action={ templ.SafeURL(base + "/role") }>
+							<select name="role" aria-label="Role">
+								for _, r := range d.Roles {
+									<option value={ r } selected?={ r == m.Role }>{ r }</option>
+								}
+							</select>
+							<button class="btn" type="submit">Change role</button>
+						</form>
+						<p class="small faint pad">Moderators can moderate chat and see members. Admins can also manage channels, tiers and settings. Owners can change roles.</p>
+					</section>
+				}
+				if p.isAdmin() && !m.IsOwner() && m.ID != p.User.ID {
+					<section class="panel">
+						<div class="panel-head"><h2>Account</h2></div>
+						<div class="pad">
+							if m.DisabledAt != nil {
+								<form method="post" action={ templ.SafeURL(base + "/enable") }><button class="btn" type="submit">Re-enable account</button></form>
+							} else {
+								<form method="post" action={ templ.SafeURL(base + "/disable") } data-confirm="Disable this account and sign it out everywhere?"><button class="btn btn-danger" type="submit">Disable account</button></form>
+							}
+						</div>
+					</section>
+				}
+			</div>
+		</div>
+	}
+}
+
+// --- Settings & activity -------------------------------------------------------------
+templ statusRow(label, dataLabel string) {
+	<tr>
+		<td class="primary">{ label }</td>
+		<td data-label={ dataLabel }>
+			{ children... }
+		</td>
+	</tr>
+}
+
+templ Settings(p Page, d SettingsData) {
+	@studioLayout(p) {
+		@pageHead("Settings")
+		<div class="grid grid-2">
+			<form class="form form-wide panel pad" method="post" action="/studio/settings">
+				<h2>Your site</h2>
+				<label class="field"><span>Site name</span><input type="text" name="name" value={ p.Site.Name } required maxlength="80"/></label>
+				<label class="field"><span>Tagline</span><input type="text" name="tagline" value={ p.Site.Tagline } maxlength="160"/></label>
+				<label class="field"><span>About</span><textarea name="about" maxlength="4000">{ p.Site.About }</textarea><span class="hint">Shown on the home page. Blank lines separate paragraphs.</span></label>
+				<label class="field"><span>Accent colour</span><input type="color" name="accent" value={ p.Site.Accent }/></label>
+				<label class="field"><span>Support email</span><input type="email" name="support_email" value={ p.Site.SupportEmail } placeholder="hello@example.com"/><span class="hint">Shown in the footer.</span></label>
+				<label class="field"><span>Terms</span><textarea name="terms" maxlength="50000" rows="8">{ p.Site.Terms }</textarea><span class="hint">Your page at /terms, linked from the footer, signup and membership. Say how members cancel and get refunds. Blank lines separate paragraphs; leave it empty for no page.</span></label>
+				<label class="field"><span>Privacy policy</span><textarea name="privacy" maxlength="50000" rows="8">{ p.Site.Privacy }</textarea><span class="hint">Your page at /privacy. Say what you collect (email address, payments through Stripe, chat messages) and why.</span></label>
+				<label class="field">
+					<span>Currency</span>
+					<select name="currency" disabled?={ !d.CanChangeCurrency }>
+						for _, c := range d.Currencies {
+							<option value={ c } selected?={ c == p.Site.Currency }>{ upper(c) }</option>
+						}
+					</select>
+					if !d.CanChangeCurrency {
+						<span class="hint">Fixed once a tier exists — Stripe prices belong to one currency.</span>
+					}
+				</label>
+				<div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+			</form>
+			<div class="stack">
+				<section class="panel pad stack">
+					<h2>Server</h2>
+					<p class="small dim">Set by whoever runs this server, through environment variables.</p>
+					<table class="table">
+						<tbody>
+							@statusRow("Media server", "MediaMTX") {
+								if d.MediaMTXError != "" {
+									<span class="badge badge-live">Unreachable</span>
+								} else {
+									<span class="badge badge-ok">Connected</span>
+								}
+							}
+							@statusRow("Payments", "Stripe") {
+								if d.Stripe {
+									<span class="badge badge-ok">Stripe connected</span>
+								} else {
+									<span class="badge badge-warn">Not configured</span>
+								}
+							}
+							@statusRow("Email", "SMTP") {
+								if d.SMTP {
+									<span class="badge badge-ok">SMTP configured</span>
+								} else {
+									<span class="badge badge-warn">Logged only</span>
+								}
+							}
+							@statusRow("Monthly delivery budget", "Budget") {
+								if d.Budget > 0 {
+									{ Bytes(d.Budget) }
+									if d.HardCap {
+										· hard cap
+									} else {
+										· alerts only
+									}
+								} else {
+									None
+								}
+							}
+							@statusRow("Recording retention", "Retention") {
+								if d.Retention > 0 {
+									{ itoa(d.Retention) } days
+								} else {
+									Forever
+								}
+							}
+							@statusRow("Channel limit", "Channels") {
+								if d.MaxChannels > 0 {
+									{ itoa(d.MaxChannels) }
+								} else {
+									Unlimited
+								}
+							}
+						</tbody>
+					</table>
+					if d.MediaMTXError != "" {
+						<p class="small error-box">MediaMTX: { d.MediaMTXError }</p>
+					}
+				</section>
+				if d.Stripe {
+					@webhookPanel(d.Webhook)
+				}
+			</div>
+		</div>
+	}
+}
+
+templ webhookPanel(w WebhookInfo) {
+	<section class="panel pad stack">
+		<h2>Stripe webhook</h2>
+		switch  {
+			case w.EndpointID != "":
+				<p class="small dim"><span class="badge badge-ok">Registered</span> Freestage created this endpoint in your Stripe account (<code>{ w.EndpointID }</code>) and keeps its URL and events up to date.</p>
+			case w.Manual:
+				<p class="small dim"><span class="badge badge-ok">Manual</span> Events are verified with <code>STRIPE_WEBHOOK_SECRET</code>, from an endpoint you added in the Stripe dashboard. It must send the events below to this URL. Remove the variable to let Freestage manage the endpoint.</p>
+			case w.Err != "":
+				<p class="small error-box">Couldn't register the webhook: { w.Err }</p>
+				<p class="small dim">Until it's registered, cancellations and renewals made in Stripe don't reach this site. Fix the problem and restart, or add the endpoint by hand and set <code>STRIPE_WEBHOOK_SECRET</code>.</p>
+			default:
+				<p class="small dim">Registering with Stripe…</p>
+		}
+		@copyField("webhook", w.URL)
+		<p class="small faint">
+			Events:
+			for i, e := range w.Events {
+				if i > 0 {
+					,
+				}
+				<code>{ e }</code>
+			}
+		</p>
+		<p class="small dim">Turn on the <a href="https://dashboard.stripe.com/settings/billing/portal" rel="noopener">customer portal</a> so members can manage their own membership.</p>
+	</section>
+}
+
+templ Activity(p Page, d ActivityData) {
+	@studioLayout(p) {
+		@pageHead("Activity") {
+			<form method="post" action="/studio/activity/read"><button class="btn" type="submit">Mark all read</button></form>
+		}
+		<section class="panel">
+			<div class="panel-head"><h2>Notifications</h2></div>
+			if len(d.Notes) > 0 {
+				@notifications(d.Notes)
+			} else {
+				<div class="empty"><p>Nothing yet. New members, cancellations and broadcasts appear here.</p></div>
+			}
+		</section>
+		if len(d.Log) > 0 {
+			<section class="panel section">
+				<div class="panel-head"><h2>Audit log</h2><span class="micro">Staff actions</span></div>
+				<table class="table">
+					<thead><tr><th>Action</th><th>By</th><th>Subject</th><th>When</th></tr></thead>
+					<tbody>
+						for _, a := range d.Log {
+							<tr>
+								<td class="primary mono">{ a.Action }</td>
+								<td data-label="By">{ a.Actor }</td>
+								<td data-label="Subject">
+									{ a.Subject }
+									if a.Detail != "" {
+										<span class="faint">({ a.Detail })</span>
+									}
+								</td>
+								<td data-label="When" class="small dim"><time data-local datetime={ iso(a.CreatedAt) }>{ datetime(a.CreatedAt) }</time></td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</section>
+		}
+	}
+}

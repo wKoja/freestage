@@ -1,0 +1,8 @@
+/freestage
+/data/
+/recordings/
+.env
+*.db
+*.db-shm
+*.db-wal
+/dist/

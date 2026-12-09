@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # Newest 1.26 patch release, so binaries carry its security fixes
+          # (go.mod's "go 1.26.0" alone would pin exactly 1.26.0).
+          go-version: "1.26.x"
+          check-latest: true
+      - name: Test
+        run: make test
+      - name: Generated views are up to date
+        run: git diff --exit-code
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          build-args: VERSION=ci

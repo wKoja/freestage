@@ -1,0 +1,21 @@
+[Unit]
+Description=MediaMTX media server for Freestage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=freestage
+Group=freestage
+# Generate the config with: freestage mediamtx-config > /etc/freestage/mediamtx.yml
+WorkingDirectory=/var/lib/freestage
+ExecStart=/usr/local/bin/mediamtx /etc/freestage/mediamtx.yml
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/freestage
+
+[Install]
+WantedBy=multi-user.target
