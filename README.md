@@ -4,6 +4,8 @@ Run your own live channel: video and audio streaming, replays, chat, and paid
 memberships billed through your own Stripe account. You keep your audience, your data
 and your revenue.
 
+![A Freestage channel page: a live show playing test colour bars, with viewers chatting beside it](docs/screenshots/channel.webp)
+
 The stack is one Go binary plus [MediaMTX](https://github.com/bluenviron/mediamtx), with
 SQLite as the database. For the reasons behind this design and how it replaces the
 earlier Elixir app, see [REWORK.md](REWORK.md).
@@ -11,6 +13,18 @@ earlier Elixir app, see [REWORK.md](REWORK.md).
 ```
 OBS / browser ──RTMP·SRT·WHIP──▶ MediaMTX ◀──proxy, API, auth hook──▶ freestage ◀── viewers
 ```
+
+## Screenshots
+
+The studio, where you run your channels, broadcasts, members and settings:
+
+![The studio dashboard: what's on air, members, revenue, data delivered this month and a chart of the last 30 days](docs/screenshots/studio.webp)
+
+Every page is built for phones first:
+
+![A channel site's home page and the studio dashboard on a phone](docs/screenshots/phones.webp)
+
+The screenshots show a made-up show, Low Tide Radio, streaming a test pattern.
 
 ## Status
 
