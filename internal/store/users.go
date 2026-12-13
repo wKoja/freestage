@@ -225,17 +225,23 @@ type UserRow struct {
 	Status   string
 }
 
-// ListUsers returns users matching q (email or name), newest first. When
-// staffOnly is set only staff are returned.
-func (s *Store) ListUsers(ctx context.Context, q string, staffOnly bool, limit, offset int) ([]UserRow, error) {
+// ListUsers returns users matching q, newest first: by name, and by email
+// address too when searchEmail is set. When staffOnly is set only staff are
+// returned.
+func (s *Store) ListUsers(ctx context.Context, q string, searchEmail, staffOnly bool, limit, offset int) ([]UserRow, error) {
 	where := `1=1`
 	// The two membership subqueries in the select list come first in the SQL
 	// text, so their placeholders are bound first.
 	args := []any{now(), now()}
 	if q = strings.TrimSpace(q); q != "" {
-		where += ` AND (u.email LIKE ? OR u.name LIKE ?)`
 		like := "%" + q + "%"
-		args = append(args, like, like)
+		if searchEmail {
+			where += ` AND (u.email LIKE ? OR u.name LIKE ?)`
+			args = append(args, like, like)
+		} else {
+			where += ` AND u.name LIKE ?`
+			args = append(args, like)
+		}
 	}
 	if staffOnly {
 		where += ` AND u.role != 'member'`

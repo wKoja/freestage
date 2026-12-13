@@ -145,7 +145,7 @@ func (s *Server) replayPage(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	b, err := s.Store.BroadcastByID(r.Context(), id)
-	if err != nil || b.ChannelID != ch.ID || !(b.HasReplay() || (v.User.IsStaff() && b.Recorded && b.EndedAt != nil &&
+	if err != nil || b.ChannelID != ch.ID || !(b.HasReplay() || (v.User.IsAdmin() && b.Recorded && b.EndedAt != nil &&
 		b.ReplayState != store.ReplayDeleted)) {
 		s.notFound(w, r)
 		return

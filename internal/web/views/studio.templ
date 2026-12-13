@@ -19,10 +19,17 @@ templ backHead(href, back, title string) {
 // --- Dashboard -------------------------------------------------------------------
 templ Dashboard(p Page, d DashboardData) {
 	@studioLayout(p) {
+		if !p.isAdmin() {
+			// Moderators look after chat: what's on air, and nothing about money,
+			// members' addresses or recordings.
+			@pageHead(p.Site.Name)
+			<div class="grid grid-2">
+				@onAirStat(d.LiveOverview, false)
+				@liveChannels(p, d.LiveOverview)
+			</div>
+		} else {
 		@pageHead(p.Site.Name) {
-			if p.isAdmin() {
-				<a class="btn btn-primary" href="/studio/channels/new">New channel</a>
-			}
+			<a class="btn btn-primary" href="/studio/channels/new">New channel</a>
 		}
 		if d.Pending > 0 {
 			<section class="panel pad stack" aria-labelledby="setup-h">
@@ -154,6 +161,7 @@ templ Dashboard(p Page, d DashboardData) {
 					@notifications(d.Notes)
 				</div>
 			</section>
+		}
 		}
 	}
 }
@@ -792,7 +800,11 @@ templ Members(p Page, d MembersData) {
 			<span class="small dim">{ itoa(d.Stats.Active) } with access · { itoa(d.Total) } accounts</span>
 		}
 		<form class="row section" method="get" action="/studio/members" role="search" hx-get="/studio/members" hx-target="#member-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="input changed delay:300ms from:input[type=search], change, submit">
-			<input class="grow" type="search" name="q" value={ d.Q } placeholder="Search email or name" aria-label="Search"/>
+			if d.Private {
+				<input class="grow" type="search" name="q" value={ d.Q } placeholder="Search email or name" aria-label="Search"/>
+			} else {
+				<input class="grow" type="search" name="q" value={ d.Q } placeholder="Search by name" aria-label="Search"/>
+			}
 			<label class="check"><input type="checkbox" name="staff" value="1" checked?={ d.Staff }/><span>Staff only</span></label>
 			<button class="btn" type="submit">Search</button>
 		</form>
@@ -810,7 +822,11 @@ templ MemberResultsList(d MemberResults) {
 					<tbody>
 						for _, u := range d.Rows {
 							<tr>
-								<td class="primary"><a href={ templ.SafeURL("/studio/members/" + itoa(u.ID)) }>{ u.DisplayName() }</a><div class="small faint">{ u.Email }</div></td>
+								if d.Private {
+									<td class="primary"><a href={ templ.SafeURL("/studio/members/" + itoa(u.ID)) }>{ u.DisplayName() }</a><div class="small faint">{ u.Email }</div></td>
+								} else {
+									<td class="primary"><a href={ templ.SafeURL("/studio/members/" + itoa(u.ID)) }>{ u.PublicName() }</a></td>
+								}
 								<td data-label="Membership">
 									if u.TierName != "" {
 										<span class="badge badge-accent">{ u.TierName }</span>
@@ -867,9 +883,15 @@ templ Member(p Page, d MemberData) {
 		<div class="page-head">
 			<div>
 				<a class="small" href="/studio/members">← Members</a>
-				<h1>{ m.DisplayName() }</h1>
+				if d.Private {
+					<h1>{ m.DisplayName() }</h1>
+				} else {
+					<h1>{ m.PublicName() }</h1>
+				}
 				<p class="dim">
-					{ m.Email } ·
+					if d.Private {
+						{ m.Email } ·
+					}
 					if m.Verified() {
 						confirmed
 					} else {
@@ -897,16 +919,18 @@ templ Member(p Page, d MemberData) {
 								<tr>
 									<td class="primary">
 										{ ms.TierName }
-										<span class="small faint">
-											·
-											if ms.Source == store.SourceComp {
-												complimentary
-											} else {
-												{ Money(ms.AmountCents, ms.Currency) }/{ ms.Interval }
+										if d.Private {
+											<span class="small faint">
+												·
+												if ms.Source == store.SourceComp {
+													complimentary
+												} else {
+													{ Money(ms.AmountCents, ms.Currency) }/{ ms.Interval }
+												}
+											</span>
+											if ms.Note != "" {
+												<div class="small faint">{ ms.Note }</div>
 											}
-										</span>
-										if ms.Note != "" {
-											<div class="small faint">{ ms.Note }</div>
 										}
 									</td>
 									<td data-label="Status">
@@ -988,7 +1012,7 @@ templ Member(p Page, d MemberData) {
 							</select>
 							<button class="btn" type="submit">Change role</button>
 						</form>
-						<p class="small faint pad">Moderators can moderate chat and see members. Admins can also manage channels, tiers and settings. Owners can change roles.</p>
+						<p class="small faint pad">Moderators can moderate chat and see members by name. Admins can also see email addresses, payments and recordings, and manage channels, tiers and settings. Owners can change roles.</p>
 					</section>
 				}
 				if p.isAdmin() && !m.IsOwner() && m.ID != p.User.ID {

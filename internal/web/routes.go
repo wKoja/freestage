@@ -73,9 +73,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /studio/channels/{id}/delete", s.admin(s.channelDelete))
 	mux.HandleFunc("GET /studio/channels/{id}/status", s.admin(s.channelStatusPanel))
 	mux.HandleFunc("GET /studio/channels/{id}/go-live", s.admin(s.goLive))
-	mux.HandleFunc("GET /studio/broadcasts", s.staff(s.broadcastsList))
+	mux.HandleFunc("GET /studio/broadcasts", s.admin(s.broadcastsList))
 	mux.HandleFunc("POST /studio/broadcasts/{id}", s.admin(s.broadcastUpdate))
-	mux.HandleFunc("GET /studio/broadcasts/{id}/download", s.staff(s.broadcastDownload))
+	mux.HandleFunc("GET /studio/broadcasts/{id}/download", s.admin(s.broadcastDownload))
 	mux.HandleFunc("GET /studio/tiers", s.admin(s.tiersList))
 	mux.HandleFunc("GET /studio/tiers/new", s.admin(s.tierNew))
 	mux.HandleFunc("POST /studio/tiers", s.admin(s.tierCreate))
@@ -92,8 +92,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /studio/members/{id}/chat-ban", s.staff(s.memberChatBan))
 	mux.HandleFunc("GET /studio/settings", s.admin(s.settingsPage))
 	mux.HandleFunc("POST /studio/settings", s.admin(s.settingsSave))
-	mux.HandleFunc("GET /studio/activity", s.staff(s.activity))
-	mux.HandleFunc("POST /studio/activity/read", s.staff(s.markRead))
+	mux.HandleFunc("GET /studio/activity", s.admin(s.activity))
+	mux.HandleFunc("POST /studio/activity/read", s.admin(s.markRead))
 
 	// Integrations & operations
 	mux.HandleFunc("POST /webhooks/stripe", s.stripeWebhook)

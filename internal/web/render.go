@@ -88,7 +88,10 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, title string) view
 		SourceURL: s.Cfg.SourceURL,
 	}
 	if p.User.IsStaff() && strings.HasPrefix(r.URL.Path, "/studio") {
-		p.Unread, _ = s.Store.UnreadNotifications(r.Context())
+		// The activity feed names members and payments: admins only.
+		if p.User.IsAdmin() {
+			p.Unread, _ = s.Store.UnreadNotifications(r.Context())
+		}
 		p.Section = strings.SplitN(strings.TrimPrefix(r.URL.Path, "/studio/"), "/", 2)[0]
 		if r.URL.Path == "/studio" {
 			p.Section = "dashboard"

@@ -175,11 +175,15 @@ type MemberResults struct {
 	Rows  []store.UserRow
 	Q     string
 	Staff bool
-	Page  int
-	More  bool
+	// Private: the viewer is an admin, so email addresses show and are searchable.
+	Private bool
+	Page    int
+	More    bool
 }
 
 type MemberData struct {
+	// Private: the viewer is an admin and sees the email address and amounts.
+	Private     bool
 	Member      *store.User
 	Memberships []store.Membership
 	Tiers       []store.Tier

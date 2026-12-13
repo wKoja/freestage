@@ -38,6 +38,11 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	if !currentUser(r).IsAdmin() {
+		// A moderator's dashboard is what's on air; the rest is for admins.
+		s.ok(w, r, views.Dashboard(s.page(w, r, "Studio"), views.DashboardData{LiveOverview: s.liveOverview(cards)}))
+		return
+	}
 	members, _ := s.Store.MemberStats(ctx)
 	revenue, _ := s.Store.RevenueSince(ctx, now.AddDate(0, 0, -30))
 	month, _ := s.Store.UsageSince(ctx, monthStart.Format("2006-01-02"))
@@ -652,12 +657,14 @@ func (s *Server) membersList(w http.ResponseWriter, r *http.Request) {
 	staffOnly := r.URL.Query().Get("staff") == "1"
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 0)
-	rows, err := s.Store.ListUsers(r.Context(), q, staffOnly, 50, page*50)
+	// Moderators find people by name; email addresses are for admins.
+	private := currentUser(r).IsAdmin()
+	rows, err := s.Store.ListUsers(r.Context(), q, private, staffOnly, 50, page*50)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	results := views.MemberResults{Rows: rows, Q: q, Staff: staffOnly, Page: page, More: len(rows) == 50}
+	results := views.MemberResults{Rows: rows, Q: q, Staff: staffOnly, Page: page, More: len(rows) == 50, Private: private}
 	if htmx(r) {
 		s.ok(w, r, views.MemberResultsList(results))
 		return
@@ -679,8 +686,13 @@ func (s *Server) memberDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tiers, _ := s.Store.Tiers(r.Context(), false)
-	s.ok(w, r, views.Member(s.page(w, r, u.DisplayName()), views.MemberData{
-		Member: u, Memberships: ms, Tiers: tiers, Now: time.Now(),
+	private := currentUser(r).IsAdmin()
+	title := u.PublicName()
+	if private {
+		title = u.DisplayName()
+	}
+	s.ok(w, r, views.Member(s.page(w, r, title), views.MemberData{
+		Member: u, Memberships: ms, Tiers: tiers, Now: time.Now(), Private: private,
 		Roles: []string{store.RoleMember, store.RoleModerator, store.RoleAdmin, store.RoleOwner},
 	}))
 }

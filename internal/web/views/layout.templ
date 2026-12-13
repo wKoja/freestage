@@ -233,24 +233,26 @@ templ studioNav(p Page) {
 			if p.isAdmin() {
 				@navLink(p, "/studio/channels", "channels", "Channels")
 			}
-			@navLink(p, "/studio/broadcasts", "broadcasts", "Broadcasts")
+			if p.isAdmin() {
+				@navLink(p, "/studio/broadcasts", "broadcasts", "Broadcasts")
+			}
 			@navLink(p, "/studio/members", "members", "Members")
 			if p.isAdmin() {
 				@navLink(p, "/studio/tiers", "tiers", "Tiers")
+				<li>
+					<a
+						href="/studio/activity"
+						if p.Section == "activity" {
+							aria-current="page"
+						}
+					>
+						Activity
+						if p.Unread > 0 {
+							<span class="count">{ itoa(p.Unread) }</span>
+						}
+					</a>
+				</li>
 			}
-			<li>
-				<a
-					href="/studio/activity"
-					if p.Section == "activity" {
-						aria-current="page"
-					}
-				>
-					Activity
-					if p.Unread > 0 {
-						<span class="count">{ itoa(p.Unread) }</span>
-					}
-				</a>
-			</li>
 			if p.isAdmin() {
 				@navLink(p, "/studio/settings", "settings", "Settings")
 			}

@@ -133,6 +133,111 @@ func (e *env) owner() *http.Client {
 	return c
 }
 
+// moderator signs someone up, makes them a moderator and returns their client.
+// The site must already have an owner.
+func (e *env) moderator(name, email string) *http.Client {
+	e.t.Helper()
+	c := e.client()
+	if code, _, _ := e.post(c, "/signup", url.Values{"name": {name}, "email": {email}, "password": {"a long enough pass"}}); code != http.StatusSeeOther {
+		e.t.Fatalf("moderator signup: %d", code)
+	}
+	u, err := e.st.UserByEmail(context.Background(), email)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.SetRole(context.Background(), u.ID, store.RoleModerator); err != nil {
+		e.t.Fatal(err)
+	}
+	return c
+}
+
+// Moderators moderate chat. They see what's on air and who's who by name, but
+// not members' email addresses, money, the activity feed or recordings.
+func TestModeratorsSeeChatToolsNotEmailsOrMoney(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := e.owner()
+	fanClient := e.client()
+	e.post(fanClient, "/signup", url.Values{"name": {"Fan"}, "email": {"fan@example.com"}, "password": {"a long enough pass"}})
+	fan, _ := e.st.UserByEmail(ctx, "fan@example.com")
+	e.st.RecordPayment(ctx, store.Payment{InvoiceID: "in_1", UserID: &fan.ID, AmountCents: 500, Currency: "usd", PaidAt: time.Now()})
+	e.st.AddNotification(ctx, "member_joined", "New Supporter member: fan@example.com", "/studio/members/"+itoa(fan.ID))
+	e.post(e.client(), "/signup", url.Values{"email": {"jane.smith@example.com"}, "password": {"a long enough pass"}})
+	unnamed, _ := e.st.UserByEmail(ctx, "jane.smith@example.com")
+	mod := e.moderator("Mo", "mo@example.com")
+
+	_, body, _ := e.get(mod, "/studio")
+	if !strings.Contains(body, "On air") {
+		t.Error("moderator dashboard should show what's on air")
+	}
+	for _, private := range []string{"fan@example.com", "Revenue", "MRR", "Recent payments", `href="/studio/activity"`, `href="/studio/broadcasts"`} {
+		if strings.Contains(body, private) {
+			t.Errorf("moderator dashboard shows %q", private)
+		}
+	}
+	if _, body, _ := e.get(owner, "/studio"); !strings.Contains(body, "fan@example.com") || !strings.Contains(body, "Revenue") {
+		t.Error("the owner's dashboard should still show payments and revenue")
+	}
+
+	_, body, _ = e.get(mod, "/studio/members")
+	if !strings.Contains(body, ">Fan<") || strings.Contains(body, "fan@example.com") || strings.Contains(body, "owner@example.com") {
+		t.Error("moderators should see members by name, without email addresses")
+	}
+	if strings.Contains(body, "jane.smith") || !strings.Contains(body, "Viewer "+itoa(unnamed.ID)) {
+		t.Error("an account without a name should show to moderators as a viewer number, not part of its email")
+	}
+	if _, body, _ := e.get(mod, "/studio/members/"+itoa(unnamed.ID)); strings.Contains(body, "jane.smith") {
+		t.Error("an unnamed member's page shows moderators part of the email address")
+	}
+	if _, body, _ := e.get(mod, "/studio/members?q=fan%40example"); strings.Contains(body, ">Fan<") {
+		t.Error("moderators shouldn't be able to search by email address")
+	}
+	if _, body, _ := e.get(mod, "/studio/members?q=Fa"); !strings.Contains(body, ">Fan<") {
+		t.Error("moderators should still find members by name")
+	}
+	if _, body, _ := e.get(owner, "/studio/members?q=fan%40example"); !strings.Contains(body, "fan@example.com") {
+		t.Error("the owner should still find members by email")
+	}
+
+	member := "/studio/members/" + itoa(fan.ID)
+	_, body, _ = e.get(mod, member)
+	if !strings.Contains(body, "Ban from chat") || strings.Contains(body, "fan@example.com") {
+		t.Error("a member's page should give moderators the chat ban, without the email address")
+	}
+	if code, _, _ := e.post(mod, member+"/chat-ban", url.Values{"days": {"1"}}); code != http.StatusSeeOther {
+		t.Errorf("moderator chat ban: %d, want a redirect", code)
+	}
+
+	for _, path := range []string{"/studio/activity", "/studio/broadcasts"} {
+		if code, _, _ := e.get(mod, path); code != http.StatusNotFound {
+			t.Errorf("moderator %s: %d, want 404", path, code)
+		}
+		if code, _, _ := e.get(owner, path); code != http.StatusOK {
+			t.Errorf("owner %s: %d, want 200", path, code)
+		}
+	}
+}
+
+// A hidden replay is the admins' to review; moderators get the same 404 as
+// viewers.
+func TestHiddenReplaysAreForAdminsOnly(t *testing.T) {
+	e := newEnv(t)
+	owner := e.owner()
+	b := e.twoParts()
+	e.st.SetReplayState(context.Background(), b.ID, store.ReplayHidden)
+	mod := e.moderator("Mo", "mo@example.com")
+	path := "/c/show/replay/" + itoa(b.ID)
+	if code, _, _ := e.get(mod, path); code != http.StatusNotFound {
+		t.Errorf("moderator, hidden replay: %d, want 404", code)
+	}
+	if code, _, _ := e.get(mod, "/studio/broadcasts/"+itoa(b.ID)+"/download"); code != http.StatusNotFound {
+		t.Errorf("moderator, recording download: %d, want 404", code)
+	}
+	if code, _, _ := e.get(owner, path); code != http.StatusOK {
+		t.Errorf("owner, hidden replay: %d, want 200", code)
+	}
+}
+
 func TestFirstRunSetup(t *testing.T) {
 	e := newEnv(t)
 	c := e.client()

@@ -129,7 +129,7 @@ func TestListUsersBindsSubqueryParamsFirst(t *testing.T) {
 	u := mustUser(t, st, "findme@example.com", RoleMember)
 	mustUser(t, st, "other@example.com", RoleMember)
 	st.GrantComp(ctx, u.ID, tier.ID, nil, "")
-	rows, err := st.ListUsers(ctx, "findme", false, 10, 0)
+	rows, err := st.ListUsers(ctx, "findme", true, false, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
