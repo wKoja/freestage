@@ -17,8 +17,6 @@ placeholders. Do these in order.
      `.env.example`: `grep -rn registry.invalid --exclude-dir=.git .`. Replace it
      with `ghcr.io/<org>/freestage`, all lower case. Until then, `docker compose up`
      can't pull and builds from source.
-   - `https://freestage.example/`, the waitlist link in the README: no Freestage
-     domain is bought yet. Replace it with the waitlist's real address.
 3. **Push.** In the repository settings, turn on **Private vulnerability
    reporting** (SECURITY.md sends reporters there).
 4. **Tag the release:**

@@ -28,7 +28,7 @@ See [First-run verification](#first-run-verification) below.
 
 Don't want to run a server? Freestage Cloud will run your site for you, with updates,
 backups, HTTPS and email handled. Your members still pay you through your own Stripe
-account, and we take no cut. Join the waitlist at <https://freestage.example/>.
+account, and we take no cut. Join the waitlist at <https://freestage.app/>.
 
 ## Quick start (Docker)
 
