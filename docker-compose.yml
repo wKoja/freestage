@@ -13,7 +13,7 @@ services:
     # `docker compose up` pulls the published image; with --build, or when no
     # image is published, it builds from this checkout.
     build: .
-    image: ${FREESTAGE_IMAGE:-registry.invalid/owner/freestage}:${FREESTAGE_VERSION:-latest}
+    image: ${FREESTAGE_IMAGE:-ghcr.io/wkoja/freestage}:${FREESTAGE_VERSION:-latest}
     restart: unless-stopped
     env_file: .env
     environment:
