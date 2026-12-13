@@ -1030,6 +1030,29 @@ func TestReplayPageTellsThePlayerItsParts(t *testing.T) {
 	}
 }
 
+// "More from" under a replay lists the channel's other replays, never the one
+// being watched.
+func TestReplayPageListsOnlyOtherReplays(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	first := e.twoParts()
+	start := first.StartedAt.Add(24 * time.Hour)
+	second, _ := e.st.CreateBroadcast(ctx, store.BroadcastStart{ChannelID: first.ChannelID, StartedAt: start, Recorded: true})
+	e.st.EndBroadcast(ctx, second.ID, start.Add(time.Hour))
+
+	_, body, _ := e.get(e.client(), "/c/show/replay/"+itoa(first.ID))
+	_, more, found := strings.Cut(body, "More from")
+	if !found {
+		t.Fatal("replay page has no 'More from' section")
+	}
+	if strings.Contains(more, "/c/show/replay/"+itoa(first.ID)+`"`) {
+		t.Error("'More from' lists the replay being watched")
+	}
+	if !strings.Contains(more, "/c/show/replay/"+itoa(second.ID)+`"`) {
+		t.Error("'More from' misses the channel's other replay")
+	}
+}
+
 func TestDownloadOffersEachRecordedPart(t *testing.T) {
 	e := newEnv(t)
 	owner := e.owner()

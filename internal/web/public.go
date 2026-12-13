@@ -150,7 +150,15 @@ func (s *Server) replayPage(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	more, _ := s.Store.Replays(r.Context(), ch.ID, 8)
+	// "More from" is the channel's other replays: fetch one extra in case the
+	// one being watched is among them.
+	recent, _ := s.Store.Replays(r.Context(), ch.ID, 9)
+	more := make([]store.Broadcast, 0, len(recent))
+	for _, o := range recent {
+		if o.ID != b.ID && len(more) < 8 {
+			more = append(more, o)
+		}
+	}
 	parts, err := s.Proxy.ReplayParts(r.Context(), ch, b)
 	if err != nil {
 		// The player still tries the first part, and says so if it can't.
