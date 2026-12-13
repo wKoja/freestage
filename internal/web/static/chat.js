@@ -54,7 +54,9 @@
         this.canModerate = !!m.can_moderate;
         this.me = m.me || 0;
         (m.messages || []).forEach(this.append, this);
-        if (!m.messages || !m.messages.length) this.system("No messages yet. Say hello!");
+        // The empty-state line goes as soon as the first message arrives.
+        this.empty = null;
+        if (!m.messages || !m.messages.length) this.empty = this.system("No messages yet. Say hello!");
         if (m.can_chat) { this.form.hidden = false; this.setNote(""); }
         else { this.form.hidden = true; this.setNote(m.reason || "Chat is read-only for you."); }
         this.scroll(true);
@@ -70,6 +72,7 @@
   };
 
   Chat.prototype.append = function (m) {
+    if (this.empty) { this.empty.remove(); this.empty = null; }
     var row = el("div", "chat-msg");
     row.dataset.id = m.id;
     var staff = m.user && m.user.role !== "member";
@@ -95,7 +98,9 @@
   };
 
   Chat.prototype.system = function (text) {
-    this.log.appendChild(el("div", "chat-sys", text));
+    var n = el("div", "chat-sys", text);
+    this.log.appendChild(n);
+    return n;
   };
 
   Chat.prototype.setNote = function (text) {
