@@ -180,6 +180,15 @@ func cents(c int64) string { return strconv.FormatFloat(float64(c)/100, 'f', 2, 
 
 func itoa[T ~int | ~int64](n T) string { return strconv.FormatInt(int64(n), 10) }
 
+// seconds joins durations for a data attribute: "97.121,24.99".
+func seconds(ds []float64) string {
+	s := make([]string, len(ds))
+	for i, d := range ds {
+		s[i] = strconv.FormatFloat(d, 'f', -1, 64)
+	}
+	return strings.Join(s, ",")
+}
+
 func ftoa(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 
 // paragraphs splits text on blank lines.

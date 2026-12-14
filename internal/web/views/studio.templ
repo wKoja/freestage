@@ -500,7 +500,7 @@ templ ChannelStatusPanel(d ChannelStatus) {
 		<div class="pad stack">
 			switch d.State() {
 				case "live":
-					@player(d.Channel, d.Status, "live", 0, 0)
+					@player(d.Channel, d.Status, "live", 0, nil)
 					<p class="small dim">
 						Incoming: <span class="mono">{ d.Status.Tracks() }</span>
 						if d.Status.Since != nil {

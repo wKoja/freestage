@@ -1,8 +1,9 @@
 // The channel player. One element, [data-player], handles live LL-HLS (hls.js,
 // or Safari's native HLS), sub-second WebRTC playback (WHEP), the audio-only
-// rendition, and replays. It asks the server for a signed playback token,
-// starts by itself the moment the channel goes live (server-sent events), and
-// fetches a fresh token whenever the old one is refused.
+// rendition, and replays, behind its own controls. It asks the server for a
+// signed playback token, starts by itself the moment the channel goes live
+// (server-sent events), and fetches a fresh token whenever the old one is
+// refused.
 (function () {
   "use strict";
 
@@ -20,6 +21,15 @@
       });
     });
   }
+
+  // clock formats seconds as 4:05 or 1:02:05.
+  function clock(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+    return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+
+  function fullscreenElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
 
   function Player(el) {
     this.el = el;
@@ -40,6 +50,15 @@
     this.retryTimer = null;
     this.part = 0;
     this.parts = 1;
+    // A replay's timeline: each part's length in seconds, from the page,
+    // because the recording streams without one. offset is where in the
+    // current part the loaded file starts (seeking past what's downloaded
+    // loads the part again from there).
+    this.durations = (el.dataset.durations || "").split(",").filter(Boolean).map(Number);
+    this.offset = 0;
+    this.controls = el.querySelector("[data-controls]");
+    this.hideTimer = null;
+    this.scrubbing = false;
     this.es = null;
     this.pollTimer = null;
     this.polls = 0;
@@ -54,11 +73,11 @@
     this.el.addEventListener("click", function (e) {
       if (e.target.closest("[data-play]")) {
         // Watching a replay in parts again starts from the first one.
-        if (self.mode === "replay" && self.part > 0 && self.stateEl.dataset.state === "ended") return self.playPart(0);
+        if (self.mode === "replay" && (self.part > 0 || self.offset) && self.stateEl.dataset.state === "ended") return self.playPart(0, 0);
         self.video.play().then(function () { self.playing(); }).catch(function () {});
       }
       if (e.target.closest("[data-retry]")) {
-        if (self.mode === "replay") self.playPart(self.part); else self.start();
+        if (self.mode === "replay") self.playPart(self.part, self.offset); else self.start();
       }
     });
     if (this.bar) {
@@ -72,13 +91,14 @@
       });
     }
     this.renderBar();
+    this.initControls();
     if (this.mode === "replay") return this.playReplay();
     this.watch();
     if (this.status.live) this.start(); else this.show("offline");
   };
 
   Player.prototype.show = function (state) {
-    this.el.classList.remove("is-playing");
+    this.el.classList.remove("is-playing", "is-buffering");
     this.stateEl.dataset.state = state;
     this.stateEl.querySelectorAll("[data-when]").forEach(function (n) {
       n.hidden = n.dataset.when !== state;
@@ -246,23 +266,81 @@
     this.parts = Math.max(1, parseInt(this.el.dataset.parts, 10) || 1);
     this.video.addEventListener("error", function () { self.show("error"); });
     this.video.addEventListener("ended", function () {
-      if (self.part + 1 < self.parts) self.playPart(self.part + 1); else self.show("ended");
+      if (self.part + 1 < self.parts) self.playPart(self.part + 1, 0, true); else self.show("ended");
     });
-    this.playPart(0);
+    this.playPart(0, 0);
   };
 
-  Player.prototype.playPart = function (n) {
-    var self = this;
+  // playPart loads part n from t seconds in. quiet (a seek, or the next
+  // part) keeps the picture and controls up with a spinner, and stays paused
+  // if it was.
+  Player.prototype.playPart = function (n, t, quiet) {
+    // A part that just ended counts as paused too, but the next one should play.
+    var self = this, paused = this.video.paused && !this.video.ended && this.el.classList.contains("is-playing");
     this.part = n;
-    this.show("loading");
+    this.offset = t > 0.05 ? t : 0;
+    if (quiet && this.el.classList.contains("is-playing")) this.el.classList.add("is-buffering");
+    else this.show("loading");
     this.token().then(function (urls) {
       if (self.destroyed) return;
-      // play() starts the load; with preload="none" nothing else would.
-      self.video.src = urls.replay + self.broadcast + (n > 0 ? "?part=" + n : "");
-      self.autoplay();
+      var q = [];
+      if (n > 0) q.push("part=" + n);
+      if (self.offset) q.push("t=" + self.offset.toFixed(3));
+      self.video.src = urls.replay + self.broadcast + (q.length ? "?" + q.join("&") : "");
+      if (quiet && paused) {
+        // play() starts the load; with preload="none" nothing else would.
+        self.video.preload = "auto";
+        self.video.load();
+      } else {
+        self.autoplay();
+      }
+      self.renderTime();
     }).catch(function (err) {
       if (err.message !== "locked") self.show("error");
     });
+  };
+
+  // partStart is where part n begins on the replay's timeline.
+  Player.prototype.partStart = function (n) {
+    var s = 0;
+    for (var i = 0; i < n; i++) s += this.durations[i] || 0;
+    return s;
+  };
+
+  // total is the replay's length: the parts' durations, or, if the page
+  // didn't know them, as much as the browser has worked out.
+  Player.prototype.total = function () {
+    var t = 0;
+    for (var i = 0; i < this.parts; i++) {
+      if (!this.durations[i]) {
+        var d = this.video.duration;
+        return isFinite(d) ? this.partStart(this.part) + this.offset + d : 0;
+      }
+      t += this.durations[i];
+    }
+    return t;
+  };
+
+  Player.prototype.position = function () {
+    return this.partStart(this.part) + this.offset + (this.video.currentTime || 0);
+  };
+
+  // seekTo moves to T seconds into the replay: in place if that's already
+  // downloaded, otherwise by loading its part again from there.
+  Player.prototype.seekTo = function (T) {
+    var total = this.total();
+    if (!total) return;
+    T = Math.max(0, Math.min(T, total - 0.25));
+    var n = 0;
+    while (n < this.parts - 1 && T >= this.partStart(n + 1)) n++;
+    var t = T - this.partStart(n);
+    if (n === this.part && t >= this.offset) {
+      var local = t - this.offset, b = this.video.buffered;
+      for (var i = 0; i < b.length; i++) {
+        if (local >= b.start(i) && local <= b.end(i)) { this.video.currentTime = local; return; }
+      }
+    }
+    this.playPart(n, t, true);
   };
 
   // watch subscribes to live status so an offline page starts by itself.
@@ -347,11 +425,242 @@
     });
   };
 
+  // initControls wires the control strip to the video.
+  Player.prototype.initControls = function () {
+    var self = this, v = this.video, el = this.el, c = this.controls;
+    if (!c) return;
+    var seek = c.querySelector("[data-seek]");
+    var volume = c.querySelector("[data-volume]");
+    var pip = c.querySelector("[data-pip]");
+    var fs = c.querySelector("[data-fullscreen]");
+    var lastPointer = "mouse";
+
+    v.volume = Math.min(1, Math.max(0, parseFloat(prefs.get("volume", "1")) || 0));
+    v.muted = prefs.get("muted", "0") === "1";
+    el.classList.add("is-paused");
+
+    v.addEventListener("play", function () { self.renderPaused(); });
+    v.addEventListener("pause", function () { self.renderPaused(); self.wake(); });
+    v.addEventListener("waiting", function () { el.classList.add("is-buffering"); });
+    v.addEventListener("seeking", function () { el.classList.add("is-buffering"); });
+    ["playing", "canplay", "seeked", "pause"].forEach(function (n) {
+      v.addEventListener(n, function () { if (n !== "seeked" || v.readyState > 2) el.classList.remove("is-buffering"); });
+    });
+    ["timeupdate", "durationchange", "progress", "seeked"].forEach(function (n) {
+      v.addEventListener(n, function () { self.renderTime(); });
+    });
+    v.addEventListener("volumechange", function () { self.renderVolume(); });
+
+    c.addEventListener("click", function (e) {
+      var b = e.target.closest("button");
+      if (!b) return;
+      if (b.hasAttribute("data-toggle")) self.togglePlay();
+      else if (b.hasAttribute("data-mute")) self.toggleMute();
+      else if (b.hasAttribute("data-fullscreen")) self.toggleFullscreen();
+      else if (b.hasAttribute("data-golive")) self.goLive();
+      else if (b === pip) {
+        if (document.pictureInPictureElement) document.exitPictureInPicture().catch(function () {});
+        else v.requestPictureInPicture().catch(function () {});
+      }
+      self.wake();
+    });
+
+    if (volume) {
+      volume.addEventListener("input", function () {
+        v.volume = parseFloat(volume.value);
+        v.muted = v.volume === 0;
+      });
+    }
+    if (seek) {
+      var tip = c.querySelector("[data-tip]");
+      seek.addEventListener("input", function () {
+        self.scrubbing = true;
+        self.renderTime(parseFloat(seek.value));
+      });
+      seek.addEventListener("change", function () {
+        self.scrubbing = false;
+        self.seekTo(parseFloat(seek.value));
+      });
+      seek.parentNode.addEventListener("pointermove", function (e) {
+        var r = seek.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+        tip.textContent = clock(f * self.total());
+        seek.parentNode.style.setProperty("--x", (f * r.width) + "px");
+      });
+    }
+
+    if (pip) pip.hidden = !(document.pictureInPictureEnabled && v.requestPictureInPicture);
+    if (fs && !(el.requestFullscreen || el.webkitRequestFullscreen || v.webkitEnterFullscreen)) fs.hidden = true;
+    this.onFullscreen = function () {
+      var on = fullscreenElement() === el;
+      el.classList.toggle("is-fullscreen", on);
+      if (fs) fs.setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
+    };
+    document.addEventListener("fullscreenchange", this.onFullscreen);
+    document.addEventListener("webkitfullscreenchange", this.onFullscreen);
+
+    // The pointer shows the controls; a click on the picture plays or
+    // pauses, a double click goes full screen. On touch screens a tap
+    // shows or hides the controls instead.
+    el.addEventListener("pointermove", function (e) { if (e.pointerType === "mouse") self.wake(); });
+    el.addEventListener("pointerleave", function (e) {
+      if (e.pointerType === "mouse" && !self.scrubbing && !v.paused) self.sleep();
+    });
+    v.addEventListener("pointerdown", function (e) { lastPointer = e.pointerType; });
+    v.addEventListener("click", function () {
+      if (!el.classList.contains("is-playing")) return;
+      if (lastPointer !== "mouse") {
+        if (el.classList.contains("is-active")) self.sleep(); else self.wake();
+        return;
+      }
+      self.togglePlay();
+      self.wake();
+    });
+    v.addEventListener("dblclick", function () { if (lastPointer === "mouse") self.toggleFullscreen(); });
+    c.addEventListener("focusin", function () { self.wake(); });
+
+    el.addEventListener("keydown", function (e) {
+      if (e.altKey || e.ctrlKey || e.metaKey || !el.classList.contains("is-playing")) return;
+      var target = e.target, k = e.key;
+      var onButton = target.closest && target.closest("button");
+      var onRange = target.matches && target.matches("input[type=range]");
+      if ((k === " " || k === "Enter") && onButton) return; // the button does it
+      if (onRange && /^Arrow|^Home$|^End$|^Page/.test(k)) return; // the slider does
+      switch (k) {
+        case " ": case "k": case "K": self.togglePlay(); break;
+        case "m": case "M": self.toggleMute(); break;
+        case "f": case "F": self.toggleFullscreen(); break;
+        case "ArrowLeft": if (self.mode !== "replay") return; self.seekTo(self.position() - 5); break;
+        case "ArrowRight": if (self.mode !== "replay") return; self.seekTo(self.position() + 5); break;
+        case "ArrowUp": v.volume = Math.min(1, v.volume + 0.1); v.muted = false; break;
+        case "ArrowDown": v.volume = Math.max(0, v.volume - 0.1); break;
+        default: return;
+      }
+      e.preventDefault();
+      self.wake();
+    });
+
+    this.renderPaused();
+    this.renderVolume();
+    this.renderTime();
+  };
+
+  // wake shows the controls, and hides them again after a few still seconds
+  // unless the video is paused or the pointer is on them.
+  Player.prototype.wake = function () {
+    var self = this;
+    this.el.classList.add("is-active");
+    clearTimeout(this.hideTimer);
+    this.hideTimer = setTimeout(function () {
+      if (self.scrubbing || (self.controls && self.controls.matches(":hover"))) return self.wake();
+      self.sleep();
+    }, 2500);
+  };
+
+  Player.prototype.sleep = function () {
+    clearTimeout(this.hideTimer);
+    this.el.classList.remove("is-active");
+  };
+
+  Player.prototype.togglePlay = function () {
+    if (this.video.paused) this.video.play().catch(function () {});
+    else this.video.pause();
+  };
+
+  Player.prototype.toggleMute = function () {
+    var v = this.video;
+    if (v.muted || v.volume === 0) {
+      v.muted = false;
+      if (v.volume === 0) v.volume = 0.5;
+    } else {
+      v.muted = true;
+    }
+  };
+
+  Player.prototype.toggleFullscreen = function () {
+    var el = this.el, v = this.video;
+    if (fullscreenElement()) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen().catch(function () {});
+    } else if (el.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+    } else if (v.webkitEnterFullscreen) {
+      v.webkitEnterFullscreen(); // iPhone: only the video itself can go full screen
+    }
+  };
+
+  // goLive jumps back to the live edge after a pause or a stall.
+  Player.prototype.goLive = function () {
+    var v = this.video, s = v.seekable;
+    if (this.hls && this.hls.liveSyncPosition) v.currentTime = this.hls.liveSyncPosition;
+    else if (!v.srcObject && s.length) v.currentTime = Math.max(0, s.end(s.length - 1) - 3);
+    v.play().catch(function () {});
+  };
+
+  Player.prototype.renderPaused = function () {
+    var paused = this.video.paused, b = this.controls && this.controls.querySelector("[data-toggle]");
+    this.el.classList.toggle("is-paused", paused);
+    if (b) b.setAttribute("aria-label", paused ? "Play" : "Pause");
+    this.renderTime();
+  };
+
+  Player.prototype.renderVolume = function () {
+    var v = this.video, c = this.controls;
+    if (!c) return;
+    var muted = v.muted || v.volume === 0;
+    this.el.classList.toggle("is-muted", muted);
+    var b = c.querySelector("[data-mute]"), r = c.querySelector("[data-volume]");
+    if (b) b.setAttribute("aria-label", muted ? "Unmute" : "Mute");
+    if (r) {
+      r.value = muted ? 0 : v.volume;
+      r.style.setProperty("--pct", (muted ? 0 : v.volume * 100) + "%");
+    }
+    prefs.set("volume", String(v.volume));
+    prefs.set("muted", v.muted ? "1" : "0");
+  };
+
+  // renderTime updates the clock and seek bar (or, live, whether playback is
+  // behind the live edge). at previews a position while scrubbing.
+  Player.prototype.renderTime = function (at) {
+    var c = this.controls, v = this.video;
+    if (!c) return;
+    if (this.mode !== "replay") {
+      var behind = v.paused;
+      if (this.hls && this.hls.latency != null) behind = behind || this.hls.latency > (this.hls.targetLatency || 6) + 8;
+      else if (!v.srcObject && v.seekable.length) behind = behind || v.seekable.end(v.seekable.length - 1) - v.currentTime > 20;
+      this.el.classList.toggle("is-behind", behind);
+      var g = c.querySelector("[data-golive]");
+      if (g) g.setAttribute("aria-label", behind ? "Go live" : "Live");
+      return;
+    }
+    if (this.scrubbing && at === undefined) return;
+    var total = this.total(), pos = at !== undefined ? at : this.position();
+    var now = c.querySelector("[data-now]"), all = c.querySelector("[data-total]"), seek = c.querySelector("[data-seek]");
+    if (now) now.textContent = clock(pos);
+    if (all) all.textContent = "/ " + clock(total);
+    if (!seek) return;
+    var buffered = 0, b = v.buffered;
+    for (var i = 0; i < b.length; i++) {
+      if (b.start(i) <= v.currentTime + 0.5 && b.end(i) >= v.currentTime) buffered = this.partStart(this.part) + this.offset + b.end(i);
+    }
+    seek.max = String(total || 0);
+    if (!this.scrubbing) seek.value = String(Math.min(pos, total || 0));
+    seek.disabled = !total;
+    seek.setAttribute("aria-valuetext", clock(pos) + " of " + clock(total));
+    seek.style.setProperty("--pct", (total ? Math.min(100, pos / total * 100) : 0) + "%");
+    seek.style.setProperty("--buf", (total ? Math.min(100, buffered / total * 100) : 0) + "%");
+  };
+
   // destroy releases the connection and media when the element goes away
   // (the studio's status panel swaps it out when a broadcast ends).
   Player.prototype.destroy = function () {
     this.destroyed = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.hideTimer);
+    if (this.onFullscreen) {
+      document.removeEventListener("fullscreenchange", this.onFullscreen);
+      document.removeEventListener("webkitfullscreenchange", this.onFullscreen);
+    }
     clearTimeout(this.pollTimer);
     this.pollTimer = null;
     if (this.es) { this.es.close(); this.es = null; }

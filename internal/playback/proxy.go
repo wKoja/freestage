@@ -327,6 +327,16 @@ func (p *Proxy) Replay(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// t starts t seconds into the part. MediaMTX generates the file as it
+	// sends it and can't serve byte ranges, so this is how the player seeks
+	// past what it has downloaded.
+	offset := 0.0
+	if s := r.URL.Query().Get("t"); s != "" {
+		if offset, err = strconv.ParseFloat(s, 64); err != nil || !(offset >= 0 && offset < parts[n].Duration) {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	format := "fmp4"
 	if download {
 		format = "mp4"
@@ -338,8 +348,8 @@ func (p *Proxy) Replay(w http.ResponseWriter, r *http.Request) {
 	}
 	q := url.Values{
 		"path":     {ch.MediaPath()},
-		"start":    {parts[n].Start.Format(time.RFC3339Nano)},
-		"duration": {strconv.FormatFloat(parts[n].Duration, 'f', -1, 64)},
+		"start":    {parts[n].Start.Add(time.Duration(offset * float64(time.Second))).Format(time.RFC3339Nano)},
+		"duration": {strconv.FormatFloat(parts[n].Duration-offset, 'f', -1, 64)},
 		"format":   {format},
 	}
 	target := *p.playback

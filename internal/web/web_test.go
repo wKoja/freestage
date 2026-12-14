@@ -1148,6 +1148,37 @@ func TestReplayPageTellsThePlayerItsParts(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `data-parts="2"`) {
 		t.Fatalf("replay page: %d, want the player to know there are 2 parts", code)
 	}
+	// The recording streams without a length, so the player learns the
+	// timeline from the page: each part's duration, in order.
+	if !strings.Contains(body, `data-durations="97.121,24.99"`) {
+		t.Errorf("replay page doesn't give the player the parts' durations")
+	}
+}
+
+// The player draws its own controls; the browser's built-in ones stay off.
+func TestPlayerHasItsOwnControls(t *testing.T) {
+	e := newEnv(t)
+	b := e.twoParts()
+	for _, path := range []string{"/c/show", "/c/show/replay/" + itoa(b.ID)} {
+		_, body, _ := e.get(e.client(), path)
+		video := regexp.MustCompile(`<video[^>]*>`).FindString(body)
+		if video == "" || strings.Contains(video, "controls") {
+			t.Errorf("%s: video element %q, want one without the built-in controls", path, video)
+		}
+		for _, control := range []string{`data-toggle`, `data-mute`, `data-fullscreen`} {
+			if !strings.Contains(body, control) {
+				t.Errorf("%s: no %s control", path, control)
+			}
+		}
+	}
+	_, live, _ := e.get(e.client(), "/c/show")
+	_, replay, _ := e.get(e.client(), "/c/show/replay/"+itoa(b.ID))
+	if !strings.Contains(live, "data-golive") || strings.Contains(live, "data-seek") {
+		t.Errorf("live player: want a live button and no seek bar")
+	}
+	if !strings.Contains(replay, "data-seek") || strings.Contains(replay, "data-golive") {
+		t.Errorf("replay player: want a seek bar and no live button")
+	}
 }
 
 // "More from" under a replay lists the channel's other replays, never the one

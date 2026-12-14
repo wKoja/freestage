@@ -2126,7 +2126,7 @@ func ChannelStatusPanel(d ChannelStatus) templ.Component {
 		}
 		switch d.State() {
 		case "live":
-			templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, 0).Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, nil).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

@@ -167,8 +167,12 @@ func (s *Server) replayPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.page(w, r, replayTitle(b, ch))
 	p.Description = ch.Description
+	durations := make([]float64, len(parts))
+	for i, part := range parts {
+		durations[i] = part.Duration
+	}
 	s.ok(w, r, views.Replay(p, views.ReplayData{Channel: ch, Broadcast: b, CanWatch: access.CanWatch(v, ch), More: more,
-		Parts: len(parts)}))
+		Durations: durations}))
 }
 
 func replayTitle(b *store.Broadcast, ch *store.Channel) string {

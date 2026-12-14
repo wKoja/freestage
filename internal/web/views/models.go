@@ -30,7 +30,7 @@ type ReplayData struct {
 	Broadcast *store.Broadcast
 	CanWatch  bool
 	More      []store.Broadcast
-	Parts     int // recorded stretches, played in turn
+	Durations []float64 // seconds of each recorded stretch, played in turn (0: unknown)
 }
 
 // BroadcastDownloadData lists the files of a broadcast recorded in parts.

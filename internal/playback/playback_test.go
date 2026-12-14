@@ -463,6 +463,36 @@ func TestReplayServesEachRecordedPart(t *testing.T) {
 	}
 }
 
+// The recording is generated on the fly and can't be fetched by byte range,
+// so the player seeks by asking for the part again from an offset: t seconds
+// in, for the rest of the part.
+func TestReplayStartsAtTheRequestedOffset(t *testing.T) {
+	f := newFixture(t)
+	start := time.Date(2026, 10, 29, 18, 41, 12, 0, time.UTC)
+	b := f.recorded(t, start, start.Add(130*time.Second))
+	f.list = `[{"start":"2026-10-29T18:41:11.25Z","duration":97.5},{"start":"2026-10-29T18:42:56.5Z","duration":24.75}]`
+	base := "/media/" + f.token(f.ch, 0, "s") + "/replay/" + strconv.FormatInt(b.ID, 10)
+
+	for _, c := range []struct{ query, start, duration string }{
+		{"?t=30", "2026-10-29T18:41:41.25Z", "67.5"},
+		{"?part=1&t=4.25", "2026-10-29T18:43:00.75Z", "20.5"},
+		{"?t=0", "2026-10-29T18:41:11.25Z", "97.5"},
+	} {
+		if w := do(f.mux(), "GET", base+c.query, "", nil); w.Code != 200 {
+			t.Fatalf("%s: status %d", c.query, w.Code)
+		}
+		_, get := f.upstreamGet(t)
+		if q := get.URL.Query(); q.Get("start") != c.start || q.Get("duration") != c.duration {
+			t.Errorf("%s: start=%s duration=%s, want %s and %s", c.query, q.Get("start"), q.Get("duration"), c.start, c.duration)
+		}
+	}
+	for _, q := range []string{"?t=-1", "?t=97.5", "?t=200", "?t=x", "?t=NaN", "?part=1&t=24.75"} {
+		if w := do(f.mux(), "GET", base+q, "", nil); w.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", q, w.Code)
+		}
+	}
+}
+
 func TestReplayWithoutRecordingIsNotFound(t *testing.T) {
 	f := newFixture(t)
 	start := time.Date(2026, 10, 29, 18, 41, 12, 0, time.UTC)

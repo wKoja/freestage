@@ -282,7 +282,7 @@ func Channel(p Page, d ChannelData) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if d.CanWatch {
-				templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, 0).Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, nil).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -495,7 +495,7 @@ func Replay(p Page, d ReplayData) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if d.CanWatch {
-				templ_7745c5c3_Err = player(d.Channel, live.Status{}, "replay", d.Broadcast.ID, d.Parts).Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = player(d.Channel, live.Status{}, "replay", d.Broadcast.ID, d.Durations).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -672,7 +672,7 @@ func Embed(p Page, d EmbedData) templ.Component {
 			}
 			ctx = templ.InitializeContext(ctx)
 			if d.CanWatch {
-				templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, 0).Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = player(d.Channel, d.Status, "live", 0, nil).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

@@ -362,6 +362,69 @@ a.cue:hover .cue-title { text-decoration: underline; text-decoration-thickness: 
 .spinner { width: 28px; height: 28px; border: 3px solid rgb(255 255 255 / 0.18); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; margin: 0 auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* The player's own controls: a strip of cells along the bottom, like the bar
+   under the player. They show while the pointer moves, a control has focus or
+   the video is paused, and get out of the way while it plays. */
+.player:focus { outline: none; }
+.player:focus-visible { outline: 2px solid var(--key); outline-offset: 2px; }
+.player-spin { position: absolute; inset: 0; z-index: 1; display: none; place-items: center; pointer-events: none; }
+.player.is-playing.is-buffering .player-spin { display: grid; }
+.player-controls { position: absolute; inset: auto 0 0; z-index: 3; color: #fff; background: #000; border-top: 1px solid rgb(255 255 255 / 0.22);
+  opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity 0.16s ease, transform 0.16s ease, visibility 0s linear 0.16s; }
+.player.is-playing.is-active .player-controls,
+.player.is-playing.is-paused .player-controls,
+.player.is-playing:has(.player-controls :focus-visible) .player-controls { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.player.is-playing:not(.is-active):not(.is-paused) { cursor: none; }
+.pc-row { display: flex; align-items: stretch; height: var(--tap); }
+.pc-row > .grow { flex: 1; min-width: 0; }
+.pc-btn { flex: none; width: var(--tap); height: var(--tap); display: grid; place-items: center; padding: 0; border: 0; border-right: 1px solid rgb(255 255 255 / 0.16);
+  background: transparent; color: #fff; cursor: pointer; }
+.pc-row > .grow ~ .pc-btn { border-right: 0; border-left: 1px solid rgb(255 255 255 / 0.16); }
+.pc-btn[hidden] { display: none; }
+.pc-btn:hover { background: rgb(255 255 255 / 0.1); }
+.pc-btn:focus-visible, .pc-live:focus-visible { outline: 2px solid var(--key); outline-offset: -2px; }
+.pc-btn svg { width: 20px; height: 20px; }
+.pc-i { display: grid; }
+.player:not(.is-paused) .pc-play, .player.is-paused .pc-pause { display: none; }
+.player.is-muted .pc-loud, .player:not(.is-muted) .pc-muted { display: none; }
+.player.is-fullscreen .pc-expand, .player:not(.is-fullscreen) .pc-collapse { display: none; }
+.player.is-audio .pc-pip { display: none; }
+.pc-time { display: inline-flex; align-items: center; gap: 0.6ch; padding: 0 12px; white-space: nowrap; border-right: 1px solid rgb(255 255 255 / 0.16);
+  font: 500 0.72rem/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.pc-dim { color: #9a9c95; }
+.pc-live { display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border: 0; border-right: 1px solid rgb(255 255 255 / 0.16);
+  background: var(--tally); color: #fff; font: 600 0.7rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; cursor: default; }
+.pc-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pc-live-back { display: none; }
+.player.is-behind .pc-live { background: transparent; cursor: pointer; }
+.player.is-behind .pc-live:hover { background: rgb(255 255 255 / 0.1); }
+.player.is-behind .pc-live-now { display: none; }
+.player.is-behind .pc-live-back { display: inline; }
+.player.is-behind .pc-dot { background: #9a9c95; }
+
+/* Sliders: a thin rule that fills with key blue, a square thumb. --pct is
+   the position and --buf how far it's downloaded, set by player.js. */
+.pc-range { --pct: 0%; --buf: 0%; -webkit-appearance: none; appearance: none; margin: 0; padding: 0; background: transparent; cursor: pointer; }
+.pc-range:focus-visible { outline: none; }
+.pc-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px #fff; }
+.pc-range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px #fff; }
+.pc-range:disabled { cursor: default; opacity: 0.5; }
+.pc-range::-webkit-slider-runnable-track { height: 4px;
+  background: linear-gradient(to right, var(--key) var(--pct), rgb(255 255 255 / 0.45) var(--pct) var(--buf), rgb(255 255 255 / 0.2) var(--buf)); }
+.pc-range::-moz-range-track { height: 4px;
+  background: linear-gradient(to right, var(--key) var(--pct), rgb(255 255 255 / 0.45) var(--pct) var(--buf), rgb(255 255 255 / 0.2) var(--buf)); }
+.pc-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 2px solid var(--key); border-radius: 0; background: #fff; }
+.pc-range::-moz-range-thumb { width: 8px; height: 8px; border: 2px solid var(--key); border-radius: 0; background: #fff; }
+.pc-seek { position: relative; display: flex; align-items: center; height: 22px; padding: 0 12px; }
+.pc-seek .pc-range { width: 100%; height: 22px; }
+.pc-tip { position: absolute; bottom: 100%; left: calc(12px + var(--x, 0px)); transform: translateX(-50%); margin-bottom: 4px; padding: 4px 6px;
+  border: 1px solid #fff; background: #000; color: #fff; font: 500 0.68rem/1 var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0; }
+@media (hover: hover) { .pc-seek:hover .pc-tip { opacity: 1; } }
+.pc-volume { width: 88px; height: var(--tap); margin: 0 12px; }
+@media (max-width: 639px) { .pc-volume, .pc-pip { display: none; } }
+.player:fullscreen { aspect-ratio: auto; width: 100%; height: 100%; border: 0; }
+.player:-webkit-full-screen { aspect-ratio: auto; width: 100%; height: 100%; border: 0; }
+
 /* The bar under the player is a strip of cells. */
 .player-bar { display: flex; flex-wrap: wrap; align-items: stretch; border: 1px solid var(--line-strong); border-top: 0; background: var(--bg-raised); }
 @media (max-width: 639px) { .watch .player-bar { margin: 0 calc(-1 * var(--gutter)); border-inline: 0; } }

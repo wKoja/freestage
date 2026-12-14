@@ -8,10 +8,15 @@ import (
 // player is a live or replay player; player.js drives it. broadcast is the
 // replay's broadcast id, 0 when live, and parts the number of recorded
 // stretches it plays in turn.
-templ player(ch *store.Channel, st live.Status, mode string, broadcast int64, parts int) {
-	<div class="player" data-player data-slug={ ch.Slug } data-mode={ mode } data-broadcast={ itoa(broadcast) } data-parts={ itoa(parts) } data-status={ jsonAttr(st) }>
-		<video playsinline controls preload="none"></video>
+// player is the channel player: the video, its own controls (the browser's
+// built-in ones are off), and the overlays for each state. player.js drives
+// it. durations are the replay's parts in seconds (nil when live).
+templ player(ch *store.Channel, st live.Status, mode string, broadcast int64, durations []float64) {
+	<div class="player" data-player data-slug={ ch.Slug } data-mode={ mode } data-broadcast={ itoa(broadcast) } data-parts={ itoa(len(durations)) } data-durations={ seconds(durations) } data-status={ jsonAttr(st) } tabindex="-1" role="region" aria-label={ "Player: " + ch.Title }>
+		<video playsinline preload="none"></video>
 		<div class="player-audio" aria-hidden="true"><span class="meter-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
+		<div class="player-spin" aria-hidden="true"><div class="spinner"></div></div>
+		@playerControls(mode)
 		<div class="player-state" data-state="loading" aria-live="polite">
 			<div data-when="loading"><div class="spinner"></div></div>
 			<div data-when="offline" hidden>
@@ -231,4 +236,81 @@ templ liveBadge(st live.Status) {
 	} else {
 		<span class="badge">Off air</span>
 	}
+}
+
+// playerControls is the strip along the bottom of the player. It shows while
+// the pointer moves or a control has focus, and always while paused.
+templ playerControls(mode string) {
+	<div class="player-controls" data-controls>
+		if mode == "replay" {
+			<div class="pc-seek">
+				<input class="pc-range" type="range" data-seek min="0" max="0" step="any" value="0" aria-label="Seek" aria-valuetext="0:00"/>
+				<span class="pc-tip" data-tip aria-hidden="true">0:00</span>
+			</div>
+		}
+		<div class="pc-row">
+			<button class="pc-btn" type="button" data-toggle aria-label="Pause">
+				<span class="pc-i pc-pause">
+					@iconPause()
+				</span>
+				<span class="pc-i pc-play">
+					@iconPlay()
+				</span>
+			</button>
+			if mode == "replay" {
+				<span class="pc-time"><span data-now>0:00</span><span class="pc-dim" data-total>/ 0:00</span></span>
+			} else {
+				<button class="pc-live" type="button" data-golive aria-label="Live">
+					<span class="pc-dot" aria-hidden="true"></span>
+					<span class="pc-live-now">Live</span>
+					<span class="pc-live-back">Go live</span>
+				</button>
+			}
+			<span class="grow"></span>
+			<button class="pc-btn" type="button" data-mute aria-label="Mute">
+				<span class="pc-i pc-loud">
+					@iconVolume()
+				</span>
+				<span class="pc-i pc-muted">
+					@iconMuted()
+				</span>
+			</button>
+			<input class="pc-range pc-volume" type="range" data-volume min="0" max="1" step="0.05" value="1" aria-label="Volume"/>
+			<button class="pc-btn pc-pip" type="button" data-pip aria-label="Picture in picture" hidden>
+				@iconPip()
+			</button>
+			<button class="pc-btn" type="button" data-fullscreen aria-label="Full screen">
+				<span class="pc-i pc-expand">
+					@iconExpand()
+				</span>
+				<span class="pc-i pc-collapse">
+					@iconCollapse()
+				</span>
+			</button>
+		</div>
+	</div>
+}
+
+templ iconPause() {
+	<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"></path></svg>
+}
+
+templ iconVolume() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" stroke="none"></path><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"></path></svg>
+}
+
+templ iconMuted() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" stroke="none"></path><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"></path></svg>
+}
+
+templ iconExpand() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"></path></svg>
+}
+
+templ iconCollapse() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"></path></svg>
+}
+
+templ iconPip() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 5h18v14H3z"></path><path d="M12 11h7v6h-7z" fill="currentColor" stroke="none"></path></svg>
 }
