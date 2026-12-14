@@ -111,7 +111,7 @@ services) and several **staff** (owner, admin, moderator).
   *public*, *members* (optionally "tier X and above") or *private*.
 - **Live ingest**: RTMP (OBS defaults), SRT, and WHIP (OBS 30+, or **go live from the
   browser** with camera, screen or mic, no software needed).
-- **Playback**: LL-HLS (a few seconds of latency, works everywhere) or WebRTC "real-time"
+- **Playback**: HLS (about six seconds of latency, works everywhere; low-latency HLS was tried and stalled in hls.js, 2026-12-14) or WebRTC "real-time"
   mode (under a second), plus an optional **audio-only rendition** (stereo AAC at
   64–256 kbps, about a tenth of the bytes). This keeps the "one input, two ways out"
   positioning.

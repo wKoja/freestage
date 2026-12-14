@@ -41,10 +41,13 @@ rtspAddress: :8554
 # --- Delivery: reached only through freestage. ---
 hls: yes
 hlsAddress: :8888
-hlsVariant: lowLatency
+# Plain fMP4 HLS, not low-latency: with lowLatency, hls.js 1.6 skipped the short
+# last part of some segments and stalled over the gap every few seconds (and a
+# 2.002 s segment at 23.976 fps doesn't split into whole 200 ms parts). This
+# plays about six seconds behind; "real-time" (WebRTC) is the low-delay option.
+hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 1s
-hlsPartDuration: 200ms
 # freestage presents this as a bearer token so every viewer shares one muxer.
 hlsCDNSecret: CHANGE_ME_set_by_MTX_env_vars_0000
 hlsAllowOrigins: []

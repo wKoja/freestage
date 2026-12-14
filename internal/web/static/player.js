@@ -1,4 +1,4 @@
-// The channel player. One element, [data-player], handles live LL-HLS (hls.js,
+// The channel player. One element, [data-player], handles live HLS (hls.js,
 // or Safari's native HLS), sub-second WebRTC playback (WHEP), the audio-only
 // rendition, and replays, behind its own controls. It asks the server for a
 // signed playback token, starts by itself the moment the channel goes live
@@ -193,7 +193,9 @@
     var self = this, v = this.video;
     if (this.destroyed) return;
     if (window.Hls && window.Hls.isSupported()) {
-      var hls = new window.Hls({ lowLatencyMode: true, backBufferLength: 30, manifestLoadingMaxRetry: 2 });
+      // Whole segments only: low-latency HLS played with gaps and stalls
+      // (deploy/mediamtx.yml). "Real-time" is the low-latency option.
+      var hls = new window.Hls({ lowLatencyMode: false, backBufferLength: 30, manifestLoadingMaxRetry: 2 });
       this.hls = hls;
       hls.on(window.Hls.Events.MANIFEST_PARSED, function () { self.autoplay(); });
       hls.on(window.Hls.Events.ERROR, function (_, d) {

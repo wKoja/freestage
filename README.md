@@ -216,7 +216,7 @@ encoder, but not yet against OBS, real browsers or Stripe. On first deploy, chec
 1. **Publish over RTMP** with `<slug>?key=…`. The studio shows *On air* within about 4 s,
    with the incoming codecs listed. A wrong key is refused (`publish refused` in the
    freestage log).
-2. **Watch** the channel page in Chrome and Safari. LL-HLS plays a few seconds behind,
+2. **Watch** the channel page in Chrome and Safari. HLS plays about six seconds behind,
    and the viewer count updates.
 3. **Real-time** mode (WebRTC) plays with sound and under a second of delay. This needs
    UDP 8189 open and `INGEST_HOST` set to the public address.

@@ -49,10 +49,11 @@ rtspAddress: {{.Bind}}:8554
 # --- Delivery: reached only through freestage. ---
 hls: yes
 hlsAddress: {{.Bind}}:8888
-hlsVariant: lowLatency
+# Plain fMP4 HLS: low-latency HLS stalled in hls.js. Real-time (WebRTC) is the
+# low-delay option.
+hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 1s
-hlsPartDuration: 200ms
 # freestage presents this as a bearer token so every viewer shares one muxer.
 hlsCDNSecret: {{.Secret}}
 hlsAllowOrigins: []
