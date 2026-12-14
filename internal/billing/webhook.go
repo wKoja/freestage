@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/stripe/stripe-go/v87"
+
+	"freestage/internal/sealed"
 )
 
 // WebhookEvents are the events memberships need.
@@ -25,8 +28,12 @@ var WebhookEvents = []string{
 }
 
 const (
-	settingWebhookID     = "stripe.webhook_id"
-	settingWebhookSecret = "stripe.webhook_secret"
+	settingWebhookID = "stripe.webhook_id"
+	// settingWebhookSecret is the endpoint's signing secret, sealed with
+	// SettingsKey. Earlier versions kept it in plain text under
+	// settingPlainWebhookSecret; MigrateSettings moves it.
+	settingWebhookSecret      = "stripe.webhook_secret_enc"
+	settingPlainWebhookSecret = "stripe.webhook_secret"
 	// managedKey marks endpoints this site created, so a lost secret can be
 	// replaced without touching endpoints the creator made for other tools.
 	managedKey = "freestage_managed"
@@ -80,7 +87,10 @@ func (s *Service) setWebhook(id, secret string, err error) error {
 // it repairs that endpoint's URL and events if they drifted, and recreates it
 // if it was deleted in the dashboard.
 func (s *Service) RegisterWebhook(ctx context.Context) error {
-	if !s.Enabled() || s.WebhookSecret != "" {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	c := s.client()
+	if c == nil || s.WebhookSecret != "" {
 		return nil
 	}
 	target := s.URL("/webhooks/stripe")
@@ -92,15 +102,18 @@ func (s *Service) RegisterWebhook(ctx context.Context) error {
 	if err != nil {
 		return s.setWebhook("", "", err)
 	}
-	if id, secret := kv[settingWebhookID], kv[settingWebhookSecret]; id != "" && secret != "" {
+	// A secret sealed under another instance secret can't be read, which is
+	// the same as having lost it: the endpoint is replaced below.
+	secret, _ := sealed.Open(s.SettingsKey, kv[settingWebhookSecret])
+	if id := kv[settingWebhookID]; id != "" && secret != "" {
 		// Verify events with the known secret straight away, even if Stripe's
 		// API is unreachable for the check below.
 		s.setWebhook(id, secret, nil)
-		ep, err := s.Stripe.V1WebhookEndpoints.Retrieve(ctx, id, nil)
+		ep, err := c.V1WebhookEndpoints.Retrieve(ctx, id, nil)
 		switch {
 		case err == nil:
 			if ep.URL != target || ep.Status != "enabled" || !hasEvents(ep.EnabledEvents) {
-				if _, err := s.Stripe.V1WebhookEndpoints.Update(ctx, id, &stripe.WebhookEndpointUpdateParams{
+				if _, err := c.V1WebhookEndpoints.Update(ctx, id, &stripe.WebhookEndpointUpdateParams{
 					URL:           stripe.String(target),
 					EnabledEvents: stripe.StringSlice(WebhookEvents),
 					Disabled:      stripe.Bool(false),
@@ -119,17 +132,17 @@ func (s *Service) RegisterWebhook(ctx context.Context) error {
 
 	// Endpoints this site made before but whose secret is gone (a database
 	// restored from an older backup) can never be verified; replace them.
-	for ep, err := range s.Stripe.V1WebhookEndpoints.List(ctx, &stripe.WebhookEndpointListParams{}).All(ctx) {
+	for ep, err := range c.V1WebhookEndpoints.List(ctx, &stripe.WebhookEndpointListParams{}).All(ctx) {
 		if err != nil {
 			return s.setWebhook("", "", err)
 		}
 		if ep.Metadata[managedKey] == "1" && ep.URL == target {
-			if _, err := s.Stripe.V1WebhookEndpoints.Delete(ctx, ep.ID, nil); err != nil && !isNotFound(err) {
+			if _, err := c.V1WebhookEndpoints.Delete(ctx, ep.ID, nil); err != nil && !isNotFound(err) {
 				return s.setWebhook("", "", err)
 			}
 		}
 	}
-	ep, err := s.Stripe.V1WebhookEndpoints.Create(ctx, &stripe.WebhookEndpointCreateParams{
+	ep, err := c.V1WebhookEndpoints.Create(ctx, &stripe.WebhookEndpointCreateParams{
 		URL:           stripe.String(target),
 		EnabledEvents: stripe.StringSlice(WebhookEvents),
 		APIVersion:    stripe.String(stripe.APIVersion),
@@ -139,11 +152,64 @@ func (s *Service) RegisterWebhook(ctx context.Context) error {
 	if err != nil {
 		return s.setWebhook("", "", err)
 	}
-	if err := s.Store.SetSettings(ctx, map[string]string{settingWebhookID: ep.ID, settingWebhookSecret: ep.Secret}); err != nil {
+	enc, err := sealed.Seal(s.SettingsKey, ep.Secret)
+	if err != nil {
+		return s.setWebhook("", "", err)
+	}
+	if err := s.Store.SetSettings(ctx, map[string]string{settingWebhookID: ep.ID, settingWebhookSecret: enc}); err != nil {
 		return s.setWebhook("", "", err)
 	}
 	s.Log.Info("stripe webhook endpoint registered", "endpoint", ep.ID, "url", target)
 	return s.setWebhook(ep.ID, ep.Secret, nil)
+}
+
+// KeepWebhookRegistered registers the webhook endpoint, retrying while
+// Stripe is unreachable. Until it succeeds Stripe holds events and
+// redelivers them.
+func (s *Service) KeepWebhookRegistered(ctx context.Context) {
+	wait := time.Minute
+	for {
+		err := s.RegisterWebhook(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, ErrWebhookAddress) {
+			s.Log.Warn("stripe webhook not registered", "err", err)
+			return
+		}
+		s.Log.Error("register stripe webhook", "err", err, "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, 30*time.Minute)
+	}
+}
+
+// MigrateSettings seals a webhook secret an earlier version stored in plain
+// text. Run it before RegisterWebhook. A plain value always wins over a
+// sealed one: it can only be there if an older version ran since, and that
+// version registered the endpoint it holds.
+func (s *Service) MigrateSettings(ctx context.Context) error {
+	kv, err := s.Store.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	plain, ok := kv[settingPlainWebhookSecret]
+	if !ok {
+		return nil
+	}
+	if plain != "" {
+		enc, err := sealed.Seal(s.SettingsKey, plain)
+		if err != nil {
+			return err
+		}
+		if err := s.Store.SetSettings(ctx, map[string]string{settingWebhookSecret: enc}); err != nil {
+			return err
+		}
+	}
+	return s.Store.DeleteSettings(ctx, settingPlainWebhookSecret)
 }
 
 func hasEvents(enabled []string) bool {

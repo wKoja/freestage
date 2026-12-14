@@ -149,6 +149,13 @@ type BroadcastsData struct {
 	Broadcasts []store.Broadcast
 	Page       int
 	More       bool
+	Storage    *Storage // nil unless FREESTAGE_RECORDINGS_DIR is set
+}
+
+// Storage is the recordings folder's size, its cap and the disk's free space.
+type Storage struct {
+	Used, Max, Free int64
+	Err             string
 }
 
 type TiersData struct {
@@ -202,6 +209,18 @@ type SettingsData struct {
 	HardCap           bool
 	Retention         int
 	MaxChannels       int
+
+	// Payments panel.
+	IsOwner          bool
+	StripeEnv        bool   // STRIPE_SECRET_KEY is set, which wins over the studio
+	StripeAccount    string // of the key in use, once checked
+	StripeLive       bool
+	StripeSaved      bool // a key was saved in the studio
+	StripeUnreadable bool // …and can't be decrypted any more
+	SwitchPending    bool
+	ConfirmSwitch    bool   // the key just entered is for another account or mode
+	KeyError         string // why the key just entered was refused
+	Resync           billing.ResyncResult
 }
 
 // WebhookInfo describes how Stripe events reach the site.

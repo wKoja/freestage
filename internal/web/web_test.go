@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +31,7 @@ import (
 	"freestage/internal/live"
 	"freestage/internal/mtx"
 	"freestage/internal/playback"
+	"freestage/internal/sealed"
 	"freestage/internal/store"
 	"freestage/internal/web/views"
 )
@@ -82,7 +86,7 @@ func newEnv(t *testing.T, opts ...func(*config.Config)) *env {
 
 	app := &Server{Cfg: cfg, Store: st, Access: acc, MTX: mc, Log: log, Live: tracker, Proxy: proxy,
 		Chat: &chat.Hub{Store: st, Access: acc, Log: log}, SetupCode: "SETUP123",
-		Billing: &billing.Service{Store: st, Access: acc, Log: log, URL: cfg.URL}}
+		Billing: &billing.Service{Store: st, Access: acc, Log: log, URL: cfg.URL, SettingsKey: sealed.Key(cfg.Secret)}}
 	proxy.ClientIP = app.ClientIP
 	if err := app.Init(); err != nil {
 		t.Fatal(err)
@@ -235,6 +239,17 @@ func TestHiddenReplaysAreForAdminsOnly(t *testing.T) {
 	}
 	if code, _, _ := e.get(owner, path); code != http.StatusOK {
 		t.Errorf("owner, hidden replay: %d, want 200", code)
+	}
+}
+
+// Freestage Cloud emails a claim link that fills in the setup form.
+func TestSetupFormPrefillsFromLink(t *testing.T) {
+	e := newEnv(t)
+	_, body, _ := e.get(e.client(), "/setup?code=ABCD2345&email=new%40example.com&site_name=Low+Tide+%3Cb%3E")
+	for _, want := range []string{`name="code" value="ABCD2345"`, `value="new@example.com"`, `value="Low Tide &lt;b&gt;"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup form misses %s", want)
+		}
 	}
 }
 
@@ -487,7 +502,7 @@ func TestPagesRenderWithData(t *testing.T) {
 	ctx := context.Background()
 	owner := e.owner()
 	// Payments "configured"; rendering makes no Stripe calls.
-	e.app.Billing.Stripe = billing.NewStripeClient("sk_test_unused", "", e.app.Log)
+	e.app.Billing.SetClient(billing.NewStripeClient("sk_test_unused", "", e.app.Log))
 	e.app.invalidateSite()
 
 	tier, _ := e.st.CreateTier(ctx, &store.Tier{Name: "Supporter", Description: "Back the show", Perks: "Replays\nMembers chat",
@@ -1059,7 +1074,7 @@ func TestRateLimitsCountAnIPv6HostAsOne(t *testing.T) {
 func TestPolicyPagesFollowSettings(t *testing.T) {
 	e := newEnv(t)
 	// Payments "configured" and a tier on sale, so /membership offers to join.
-	e.app.Billing.Stripe = billing.NewStripeClient("sk_test_unused", "", e.app.Log)
+	e.app.Billing.SetClient(billing.NewStripeClient("sk_test_unused", "", e.app.Log))
 	e.st.CreateTier(context.Background(), &store.Tier{Name: "Fan", Rank: 1, MonthlyCents: 500, Currency: "usd"})
 	owner := e.owner()
 	visitor := e.client()
@@ -1228,5 +1243,316 @@ func TestFooterLinksToTheSource(t *testing.T) {
 	_, body, _ = plain.get(plain.client(), "/")
 	if !strings.Contains(body, `Streamed with <span class="wordmark"`) || strings.Contains(body, "github.com") {
 		t.Fatal("footer without a source address should be plain text")
+	}
+}
+
+// stripeFake answers the Stripe calls the Payments panel leads to.
+type stripeFake struct {
+	mu    sync.Mutex
+	calls []string
+	subs  []map[string]any
+	n     int
+}
+
+func (f *stripeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r.ParseForm()
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	f.n++
+	w.Header().Set("Content-Type", "application/json")
+	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	switch p := r.URL.Path; {
+	case p == "/v1/account":
+		acct := map[string]string{"sk_test_good": "acct_1", "sk_live_good": "acct_1", "sk_test_other": "acct_2"}[key]
+		if acct == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"Invalid API Key provided"}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%q,"object":"account"}`, acct)
+	case p == "/v1/subscriptions":
+		json.NewEncoder(w).Encode(map[string]any{"object": "list", "url": p, "has_more": false, "data": append([]map[string]any{}, f.subs...)})
+	case p == "/v1/products" && r.Method == "POST":
+		fmt.Fprintf(w, `{"id":"prod_new%d"}`, f.n)
+	case p == "/v1/prices" && r.Method == "POST":
+		fmt.Fprintf(w, `{"id":"price_new%d","unit_amount":%s,"currency":%q}`, f.n, r.Form.Get("unit_amount"), r.Form.Get("currency"))
+	case strings.HasPrefix(p, "/v1/webhook_endpoints/") && r.Method == "DELETE":
+		fmt.Fprintf(w, `{"id":%q,"deleted":true}`, strings.TrimPrefix(p, "/v1/webhook_endpoints/"))
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"message":"unhandled"}}`)
+	}
+}
+
+func (f *stripeFake) called(call string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c == call {
+			return true
+		}
+	}
+	return false
+}
+
+// stripe points the site's Stripe calls at a fake.
+func (e *env) stripe() *stripeFake {
+	f := &stripeFake{}
+	srv := httptest.NewServer(f)
+	e.t.Cleanup(srv.Close)
+	e.app.Billing.APIBase = srv.URL
+	return f
+}
+
+// admin signs someone up as an admin. The site must already have an owner.
+func (e *env) admin(email string) *http.Client {
+	e.t.Helper()
+	c := e.moderator("Admin", email)
+	u, _ := e.st.UserByEmail(context.Background(), email)
+	if err := e.st.SetRole(context.Background(), u.ID, store.RoleAdmin); err != nil {
+		e.t.Fatal(err)
+	}
+	return c
+}
+
+func TestOwnerSavesStripeKeyWithoutRestart(t *testing.T) {
+	e := newEnv(t)
+	fake := e.stripe()
+	ctx := context.Background()
+	owner := e.owner()
+	_, body, _ := e.get(owner, "/studio/settings")
+	if !strings.Contains(body, "Payments are off") || !strings.Contains(body, `name="key"`) || !strings.Contains(body, "Save key") {
+		t.Fatalf("settings before a key:\n%s", body)
+	}
+	if _, body, _ = e.get(owner, "/"); strings.Contains(body, `href="/membership"`) {
+		t.Fatal("membership link shown without payments")
+	}
+
+	code, _, h := e.post(owner, "/studio/settings/stripe", url.Values{"key": {" sk_test_good "}})
+	if code != http.StatusSeeOther || h.Get("Location") != "/studio/settings" {
+		t.Fatalf("save: %d -> %q", code, h.Get("Location"))
+	}
+	if !e.app.Billing.Enabled() {
+		t.Fatal("payments still off after saving a key")
+	}
+	kv, _ := e.st.Settings(ctx)
+	for k, v := range kv {
+		if strings.Contains(v, "sk_test_good") {
+			t.Fatalf("key stored in plain text under %s", k)
+		}
+	}
+	if got, err := sealed.Open(sealed.Key(e.app.Cfg.Secret), kv["stripe.secret_key"]); err != nil || got != "sk_test_good" {
+		t.Fatalf("sealed key = %q, %v", got, err)
+	}
+	if kv["stripe.account_id"] != "acct_1" || kv["stripe.livemode"] != "0" {
+		t.Fatalf("account = %q, mode = %q", kv["stripe.account_id"], kv["stripe.livemode"])
+	}
+	if !fake.called("GET /v1/subscriptions") {
+		t.Fatal("saving a key should resync memberships")
+	}
+	_, body, _ = e.get(owner, "/studio/settings")
+	if !strings.Contains(body, "Connected to Stripe, test mode, account") || !strings.Contains(body, "acct_1") ||
+		!strings.Contains(body, "Remove key") || !strings.Contains(body, "Last resync") || strings.Contains(body, "sk_test_good") {
+		t.Fatalf("settings after saving:\n%s", body)
+	}
+	if _, body, _ = e.get(owner, "/"); !strings.Contains(body, `href="/membership"`) {
+		t.Fatal("membership link missing once payments are on")
+	}
+	if log, _ := e.st.AuditLog(ctx, 5, 0); len(log) == 0 || log[0].Action != "stripe.key_save" || strings.Contains(log[0].Detail, "sk_") {
+		t.Fatalf("audit = %+v", log)
+	}
+}
+
+func TestInvalidStripeKeyIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.stripe()
+	owner := e.owner()
+	for key, want := range map[string]string{
+		"sk_test_wrong": "Stripe didn&#39;t accept that key",
+		"pk_test_abc":   "That isn&#39;t a Stripe secret key",
+	} {
+		code, body, _ := e.post(owner, "/studio/settings/stripe", url.Values{"key": {key}})
+		if code != http.StatusUnprocessableEntity || !strings.Contains(body, want) || strings.Contains(body, key) {
+			t.Fatalf("%s: %d\n%s", key, code, body)
+		}
+	}
+	kv, _ := e.st.Settings(context.Background())
+	if kv["stripe.secret_key"] != "" || e.app.Billing.Enabled() {
+		t.Fatal("a refused key was stored")
+	}
+}
+
+func TestEnvStripeKeyWins(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.Stripe.SecretKey = "sk_test_fromenv" })
+	e.stripe()
+	owner := e.owner()
+	_, body, _ := e.get(owner, "/studio/settings")
+	if !strings.Contains(body, "Set by the server (<code>STRIPE_SECRET_KEY</code>)") || strings.Contains(body, `name="key"`) {
+		t.Fatalf("settings with the env key:\n%s", body)
+	}
+	for _, path := range []string{"/studio/settings/stripe", "/studio/settings/stripe/remove"} {
+		if code, _, _ := e.post(owner, path, url.Values{"key": {"sk_test_good"}}); code != http.StatusNotFound {
+			t.Fatalf("%s with the env key: %d", path, code)
+		}
+	}
+	if kv, _ := e.st.Settings(context.Background()); kv["stripe.secret_key"] != "" {
+		t.Fatal("key saved over the env key")
+	}
+}
+
+func TestOnlyTheOwnerChangesTheStripeKey(t *testing.T) {
+	e := newEnv(t)
+	e.stripe()
+	owner := e.owner()
+	e.post(owner, "/studio/settings/stripe", url.Values{"key": {"sk_test_good"}})
+	admin := e.admin("admin@example.com")
+	_, body, _ := e.get(admin, "/studio/settings")
+	if !strings.Contains(body, "Connected to Stripe") || strings.Contains(body, `name="key"`) || strings.Contains(body, "Remove key") ||
+		!strings.Contains(body, "Resync with Stripe") {
+		t.Fatalf("admin's settings:\n%s", body)
+	}
+	for _, path := range []string{"/studio/settings/stripe", "/studio/settings/stripe/remove", "/studio/settings/stripe/switch",
+		"/studio/settings/stripe/resync-force"} {
+		if code, _, _ := e.post(admin, path, url.Values{"key": {"sk_test_other"}, "confirm": {"1"}}); code != http.StatusNotFound {
+			t.Fatalf("admin %s: %d", path, code)
+		}
+	}
+	if code, _, h := e.post(admin, "/studio/settings/stripe/resync", nil); code != http.StatusSeeOther || h.Get("Location") != "/studio/settings" {
+		t.Fatalf("admin resync: %d %q", code, h.Get("Location"))
+	}
+	if kv, _ := e.st.Settings(context.Background()); kv["stripe.account_id"] != "acct_1" || !e.app.Billing.Enabled() {
+		t.Fatal("an admin changed the key")
+	}
+}
+
+func TestSaveKeyAsksBeforeSwitchingMode(t *testing.T) {
+	e := newEnv(t)
+	e.stripe()
+	ctx := context.Background()
+	owner := e.owner()
+	// Tiers and a member made with the test-mode key.
+	e.st.SetSettings(ctx, map[string]string{"stripe.account_id": "acct_1", "stripe.livemode": "0"})
+	tier, _ := e.st.CreateTier(ctx, &store.Tier{Name: "Supporter", Rank: 1, MonthlyCents: 500, Currency: "usd", StripeProductID: "prod_old"})
+	e.st.AddTierPrice(ctx, store.TierPrice{StripePriceID: "price_old", TierID: tier.ID, Interval: "month", AmountCents: 500, Currency: "usd", Active: true})
+	fan, _ := e.st.CreateUser(ctx, "fan@example.com", "", "h", store.RoleMember)
+	e.st.SetStripeCustomer(ctx, fan.ID, "cus_old")
+	e.st.UpsertStripeMembership(ctx, store.StripeMembership{UserID: fan.ID, TierID: tier.ID, SubscriptionID: "sub_old",
+		PriceID: "price_old", Status: "active", Interval: "month", AmountCents: 500, Currency: "usd"})
+
+	code, body, _ := e.post(owner, "/studio/settings/stripe", url.Values{"key": {"sk_live_good"}})
+	if code != http.StatusConflict || !strings.Contains(body, "This key is for another account or mode.") ||
+		!strings.Contains(body, "or Stripe keeps billing them") ||
+		!strings.Contains(body, `name="confirm_switch"`) || strings.Contains(body, "sk_live_good") {
+		t.Fatalf("switch without confirmation: %d\n%s", code, body)
+	}
+	if kv, _ := e.st.Settings(ctx); kv["stripe.secret_key"] != "" || e.app.Billing.Enabled() {
+		t.Fatal("key stored before the switch was confirmed")
+	}
+
+	code, _, _ = e.post(owner, "/studio/settings/stripe", url.Values{"key": {"sk_live_good"}, "confirm_switch": {"1"}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("confirmed switch: %d", code)
+	}
+	tier, _ = e.st.TierByID(ctx, tier.ID)
+	price, err := e.st.ActiveTierPrice(ctx, tier.ID, "month")
+	if tier.StripeProductID == "prod_old" || tier.StripeProductID == "" || err != nil || price.StripePriceID == "price_old" {
+		t.Fatalf("tier not recreated: %+v %+v %v", tier, price, err)
+	}
+	if _, err := e.st.ActiveMembership(ctx, fan.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("membership missing on the new account still active: %v", err)
+	}
+	if kv, _ := e.st.Settings(ctx); kv["stripe.livemode"] != "1" {
+		t.Fatalf("mode = %q", kv["stripe.livemode"])
+	}
+}
+
+func TestRemoveKeyTurnsPaymentsOff(t *testing.T) {
+	e := newEnv(t)
+	fake := e.stripe()
+	ctx := context.Background()
+	owner := e.owner()
+	e.post(owner, "/studio/settings/stripe", url.Values{"key": {"sk_test_good"}})
+	e.st.SetSettings(ctx, map[string]string{"stripe.webhook_id": "we_1"})
+
+	code, _, h := e.post(owner, "/studio/settings/stripe/remove", nil)
+	if code != http.StatusSeeOther || h.Get("Location") != "/studio/settings" {
+		t.Fatalf("remove: %d %q", code, h.Get("Location"))
+	}
+	if e.app.Billing.Enabled() {
+		t.Fatal("payments still on")
+	}
+	if !fake.called("DELETE /v1/webhook_endpoints/we_1") {
+		t.Fatal("the registered webhook endpoint wasn't deleted")
+	}
+	kv, _ := e.st.Settings(ctx)
+	if kv["stripe.secret_key"] != "" || kv["stripe.webhook_id"] != "" {
+		t.Fatalf("settings after removal: %v", kv)
+	}
+	if _, body, _ := e.get(owner, "/studio/settings"); !strings.Contains(body, "Payments are off") {
+		t.Fatal("panel doesn't say payments are off")
+	}
+}
+
+func TestUnreadableStoredKeyMeansPaymentsOff(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := e.owner()
+	other, _ := sealed.Seal(sealed.Key([]byte("another-instance-secret-0123456789")), "sk_test_good")
+	e.st.SetSettings(ctx, map[string]string{"stripe.secret_key": other, "stripe.account_id": "acct_1", "stripe.livemode": "0"})
+	if key, readable := e.app.Billing.StoredKey(ctx); key != "" || readable {
+		t.Fatalf("StoredKey = %q, %v", key, readable)
+	}
+	if e.app.Billing.Enabled() {
+		t.Fatal("payments on with an unreadable key")
+	}
+	_, body, _ := e.get(owner, "/studio/settings")
+	if !strings.Contains(body, "The saved Stripe key can't be read") || !strings.Contains(body, `name="key"`) {
+		t.Fatalf("settings with an unreadable key:\n%s", body)
+	}
+}
+
+func TestBroadcastsShowRecordingStorage(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, func(c *config.Config) { c.RecordingsDir = dir; c.Limits.RecordingMaxGB = 50 })
+	owner := e.owner()
+	os.MkdirAll(filepath.Join(dir, "live", "show"), 0o755)
+	f, _ := os.Create(filepath.Join(dir, "live", "show", "2026-12-01_18-00-00-000000.mp4"))
+	f.Truncate(300 << 20)
+	f.Close()
+	_, body, _ := e.get(owner, "/studio/broadcasts")
+	if !strings.Contains(body, "Recordings: 300.0 MB") || !strings.Contains(body, "of 50 GB") || !strings.Contains(body, "free on disk") {
+		t.Fatalf("broadcasts header:\n%s", body)
+	}
+
+	plain := newEnv(t)
+	if _, body, _ := plain.get(plain.owner(), "/studio/broadcasts"); strings.Contains(body, "Recordings:") {
+		t.Fatal("storage shown without FREESTAGE_RECORDINGS_DIR")
+	}
+}
+
+func TestFinishSwitchingAsksFirst(t *testing.T) {
+	e := newEnv(t)
+	e.stripe()
+	owner := e.owner()
+	e.post(owner, "/studio/settings/stripe", url.Values{"key": {"sk_test_good"}})
+	e.st.SetSettings(context.Background(), map[string]string{"stripe.switch_pending": "1"})
+	_, body, _ := e.get(owner, "/studio/settings")
+	if !regexp.MustCompile(`action="/studio/settings/stripe/switch" data-confirm="[^"]+"`).MatchString(body) {
+		t.Fatalf("Finish switching doesn't ask first:\n%s", body)
+	}
+	if strings.Contains(body, "/studio/settings/stripe/resync-force") {
+		t.Fatal("End memberships offered while a switch is pending")
+	}
+}
+
+// Someone following a claim link never saw the code; a typo elsewhere in the
+// form must not lose it.
+func TestSetupFailureKeepsTheCode(t *testing.T) {
+	e := newEnv(t)
+	code, body, _ := e.post(e.client(), "/setup", url.Values{"code": {"setup123"}, "site_name": {"Night Radio"}, "name": {"Owner"},
+		"email": {"owner@example.com"}, "password": {"short"}})
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, `value="setup123"`) {
+		t.Fatalf("%d\n%s", code, body)
 	}
 }

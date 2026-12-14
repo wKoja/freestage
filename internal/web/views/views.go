@@ -295,3 +295,35 @@ func (m MemberResults) pageURL(page int) string {
 	}
 	return "/studio/members?" + v.Encode()
 }
+
+// stripeStatus is the Payments panel's status line, followed by the
+// account id when known.
+func stripeStatus(live bool, account string) string {
+	mode := "test mode"
+	if live {
+		mode = "live mode"
+	}
+	if account == "" {
+		return "Connected to Stripe, " + mode + "."
+	}
+	return "Connected to Stripe, " + mode + ", account"
+}
+
+func resyncSummary(r billing.ResyncResult) string {
+	switch {
+	case r.Err != "":
+		return "stopped: " + r.Err
+	case r.Held > 0:
+		return fmt.Sprintf("%d synced; %d memberships Stripe no longer has were kept, in case the key is for the wrong account.", r.Synced, r.Held)
+	}
+	return fmt.Sprintf("%d synced, %d ended.", r.Synced, r.Ended)
+}
+
+// storageLine reads "Recordings: 12.3 GB of 50 GB · 41.0 GB free on disk".
+func storageLine(s Storage) string {
+	line := "Recordings: " + Bytes(s.Used)
+	if s.Max > 0 {
+		line += " of " + strconv.FormatInt(s.Max>>30, 10) + " GB"
+	}
+	return line + " · " + Bytes(s.Free) + " free on disk"
+}

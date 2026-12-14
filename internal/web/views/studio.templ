@@ -562,7 +562,17 @@ templ GoLive(p Page, d GoLiveData) {
 // --- Broadcasts ------------------------------------------------------------------
 templ Broadcasts(p Page, d BroadcastsData) {
 	@studioLayout(p) {
-		@pageHead("Broadcasts")
+		@pageHead("Broadcasts") {
+			if d.Storage != nil {
+				<p class="micro">
+					if d.Storage.Err != "" {
+						Recordings: can't measure the folder ({ d.Storage.Err })
+					} else {
+						{ storageLine(*d.Storage) }
+					}
+				</p>
+			}
+		}
 		if len(d.Broadcasts) > 0 {
 			<div class="panel">
 				<table class="table">
@@ -697,7 +707,7 @@ templ Tiers(p Page, d TiersData) {
 		if !d.Payments {
 			<div class="panel pad stack">
 				<h2>Connect Stripe to sell memberships</h2>
-				<p class="dim">Members pay you directly, through your own Stripe account — Freestage never touches the money and takes no cut. Set <code>STRIPE_SECRET_KEY</code> and restart; Freestage registers its webhook with Stripe by itself. Details are under <a href="/studio/settings">Settings</a>.</p>
+				<p class="dim">Members pay you directly, through your own Stripe account — Freestage never touches the money and takes no cut. Add your Stripe secret key under <a href="/studio/settings#payments">Settings</a>; Freestage registers its webhook with Stripe by itself.</p>
 			</div>
 		}
 		if len(d.Tiers) > 0 {
@@ -755,7 +765,7 @@ templ Tier(p Page, d TierData) {
 			<form class="form form-wide panel pad" method="post" action={ templ.SafeURL(action) }>
 				@errorBox(d.Error)
 				if !d.Payments {
-					<div class="error-box">Stripe isn't configured, so tiers can't be published yet.</div>
+					<div class="error-box">Stripe isn't connected, so tiers can't be published yet. Add your key under <a href="/studio/settings#payments">Settings</a>.</div>
 				}
 				<label class="field"><span>Name</span><input type="text" name="name" value={ in.Name } required maxlength="60" placeholder="Supporter"/></label>
 				<label class="field"><span>Short description</span><input type="text" name="description" value={ in.Description } maxlength="200" placeholder="Back the show and watch everything."/></label>
@@ -1069,6 +1079,7 @@ templ Settings(p Page, d SettingsData) {
 				<div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
 			</form>
 			<div class="stack">
+				@paymentsPanel(d)
 				<section class="panel pad stack">
 					<h2>Server</h2>
 					<p class="small dim">Set by whoever runs this server, through environment variables.</p>
@@ -1133,6 +1144,82 @@ templ Settings(p Page, d SettingsData) {
 			</div>
 		</div>
 	}
+}
+
+templ paymentsPanel(d SettingsData) {
+	<section class="panel pad stack" id="payments">
+		<h2>Payments</h2>
+		if d.Stripe {
+			<p class="small">
+				if d.StripeLive {
+					<span class="badge badge-ok">Live</span>
+				} else {
+					<span class="badge badge-warn">Test</span>
+				}
+				{ stripeStatus(d.StripeLive, d.StripeAccount) }
+				if d.StripeAccount != "" {
+					<code>{ d.StripeAccount }</code>
+				}
+			</p>
+		} else {
+			<p class="small"><span class="badge badge-warn">Off</span> Payments are off. Members pay you directly, through your own Stripe account; Freestage never touches the money and takes no cut.</p>
+		}
+		if d.StripeUnreadable && !d.StripeEnv {
+			<p class="small error-box">The saved Stripe key can't be read: the server's secret changed since it was saved. Enter the key again.</p>
+		}
+		if d.SwitchPending {
+			<div class="small error-box">The Stripe key in use is for another account or mode than your tiers and members. Finishing the switch recreates the tiers there, and memberships billed through the previous one end here. Cancel those subscriptions in the previous account, or Stripe keeps billing them.</div>
+			if d.IsOwner {
+				<form class="form-actions" method="post" action="/studio/settings/stripe/switch" data-confirm="Finish switching? Tiers are recreated on the new account, and memberships it doesn't have end now.">
+					<button class="btn btn-primary" type="submit">Finish switching</button>
+				</form>
+			}
+		}
+		if d.StripeEnv {
+			<p class="small dim">Set by the server (<code>STRIPE_SECRET_KEY</code>).</p>
+		} else if d.IsOwner {
+			<form class="form" method="post" action="/studio/settings/stripe">
+				@errorBox(d.KeyError)
+				if d.ConfirmSwitch {
+					<div class="error-box" role="alert">This key is for another account or mode. Tiers will be recreated there, and memberships billed through the previous one will end here. Cancel those subscriptions in the previous account, or Stripe keeps billing them.</div>
+					<label class="check"><input type="checkbox" name="confirm_switch" value="1" required/><span>Switch to this account and mode</span></label>
+				}
+				<label class="field">
+					<span>Stripe secret key</span>
+					<input type="password" name="key" required autocomplete="off" autocapitalize="off" spellcheck="false"/>
+					if d.ConfirmSwitch {
+						<span class="hint">Paste the key again to confirm.</span>
+					} else {
+						<span class="hint">Your secret key (sk_live_…) or a restricted key. Freestage registers its webhook by itself.</span>
+					}
+				</label>
+				<div class="form-actions"><button class="btn btn-primary" type="submit">Save key</button></div>
+			</form>
+		} else {
+			<p class="small dim">Only the owner can change the Stripe key.</p>
+		}
+		if d.Stripe {
+			<p class="small dim">
+				if d.Resync.At.IsZero() {
+					Memberships haven't been resynced with Stripe yet.
+				} else {
+					Last resync <time data-local datetime={ iso(d.Resync.At) }>{ datetime(d.Resync.At) }</time>: { resyncSummary(d.Resync) }
+				}
+			</p>
+			if d.Resync.Held > 0 && d.IsOwner && !d.SwitchPending {
+				<form class="form" method="post" action="/studio/settings/stripe/resync-force">
+					<label class="check"><input type="checkbox" name="confirm" value="1" required/><span>The key is right: end the memberships Stripe no longer has</span></label>
+					<div class="form-actions"><button class="btn btn-danger" type="submit">End { itoa(d.Resync.Held) } memberships</button></div>
+				</form>
+			}
+			<form class="form-actions" method="post" action="/studio/settings/stripe/resync"><button class="btn" type="submit">Resync with Stripe</button></form>
+		}
+		if d.StripeSaved && !d.StripeEnv && d.IsOwner {
+			<form class="form-actions" method="post" action="/studio/settings/stripe/remove" data-confirm="Remove the Stripe key? Payments stop until a key is saved again.">
+				<button class="btn btn-danger" type="submit">Remove key</button>
+			</form>
+		}
+	</section>
 }
 
 templ webhookPanel(w WebhookInfo) {

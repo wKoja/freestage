@@ -330,6 +330,78 @@ func (s *Store) UpsertStripeMembership(ctx context.Context, in StripeMembership)
 	return prevStatus, err
 }
 
+// HasStripeCatalog reports whether any tier or member carries a Stripe id.
+func (s *Store) HasStripeCatalog(ctx context.Context) (bool, error) {
+	var yes bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tiers WHERE COALESCE(stripe_product_id, '') != '')
+		OR EXISTS (SELECT 1 FROM users WHERE COALESCE(stripe_customer_id, '') != '')`).Scan(&yes)
+	return yes, err
+}
+
+// ReplaceStripeCatalog swaps every Stripe id of tiers, prices and members
+// for ones made on another Stripe account or mode, in one transaction:
+// tiers get the given products and prices, members lose their customer ids.
+// Memberships keep theirs: a resync ends the ones the new account doesn't
+// have.
+func (s *Store) ReplaceStripeCatalog(ctx context.Context, products map[int64]string, prices []TierPrice) error {
+	t := now()
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`UPDATE tiers SET stripe_product_id = '', updated_at = ? WHERE COALESCE(stripe_product_id, '') != ''`,
+			`UPDATE users SET stripe_customer_id = NULL, updated_at = ? WHERE stripe_customer_id IS NOT NULL`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, t); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tier_prices`); err != nil {
+			return err
+		}
+		for id, product := range products {
+			if _, err := tx.ExecContext(ctx, `UPDATE tiers SET stripe_product_id = ?, updated_at = ? WHERE id = ?`, product, t, id); err != nil {
+				return err
+			}
+		}
+		for _, p := range prices {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tier_prices (stripe_price_id, tier_id, interval, amount_cents, currency,
+				active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				p.StripePriceID, p.TierID, p.Interval, p.AmountCents, p.Currency, b2i(p.Active), t); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ActiveStripeSubscriptionIDs lists the subscriptions of Stripe memberships
+// that grant access.
+func (s *Store) ActiveStripeSubscriptionIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT stripe_subscription_id FROM memberships
+		WHERE source = 'stripe' AND status IN ('active', 'trialing', 'past_due') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// EndStripeMembership marks a subscription's membership canceled as of at,
+// returning its member.
+func (s *Store) EndStripeMembership(ctx context.Context, subscriptionID string, at time.Time) (userID int64, err error) {
+	err = s.db.QueryRowContext(ctx, `UPDATE memberships SET status = 'canceled', current_period_end = ?,
+		cancel_at_period_end = 0, updated_at = ? WHERE stripe_subscription_id = ? RETURNING user_id`,
+		at.Unix(), now(), subscriptionID).Scan(&userID)
+	return userID, notFound(err)
+}
+
 // GrantComp gives a user complimentary access to a tier until the given time
 // (nil for indefinitely).
 func (s *Store) GrantComp(ctx context.Context, userID, tierID int64, until *time.Time, note string) error {

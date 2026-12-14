@@ -17,6 +17,7 @@ import (
 	"freestage/internal/auth"
 	"freestage/internal/billing"
 	"freestage/internal/playback"
+	"freestage/internal/recordings"
 	"freestage/internal/store"
 	"freestage/internal/web/views"
 )
@@ -408,7 +409,12 @@ func (s *Server) broadcastsList(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.ok(w, r, views.Broadcasts(s.page(w, r, "Broadcasts"), views.BroadcastsData{Broadcasts: list, Page: page, More: len(list) == 50}))
+	d := views.BroadcastsData{Broadcasts: list, Page: page, More: len(list) == 50}
+	if dir := s.Cfg.RecordingsDir; dir != "" {
+		u, err := recordings.Measure(dir)
+		d.Storage = &views.Storage{Used: u.Total, Max: s.Cfg.Limits.RecordingMaxBytes(), Free: u.Free, Err: errString(err)}
+	}
+	s.ok(w, r, views.Broadcasts(s.page(w, r, "Broadcasts"), d))
 }
 
 func (s *Server) broadcastUpdate(w http.ResponseWriter, r *http.Request) {
@@ -502,26 +508,12 @@ func (s *Server) broadcastDownload(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/media/"+tok+"/replay/"+strconv.FormatInt(b.ID, 10)+"?download=1&part="+strconv.Itoa(n), http.StatusSeeOther)
 }
 
-// deleteRecording removes the recording segments that belong to a broadcast.
-// MediaMTX closes a segment when a stream ends, so segments never span two
-// broadcasts and every segment starting inside this one belongs to it.
+// deleteRecording removes a deleted replay's recording segments.
 func (s *Server) deleteRecording(b *store.Broadcast) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	path := "live/" + b.ChannelSlug
-	rec, err := s.MTX.Recording(ctx, path)
-	if err != nil {
-		s.Log.Warn("list recording segments", "path", path, "err", err)
-		return
-	}
-	from, to := b.RecordingWindow()
-	for _, seg := range rec.Segments {
-		if seg.Start.Before(from) || seg.Start.After(to) {
-			continue
-		}
-		if err := s.MTX.DeleteSegment(ctx, path, seg.Start); err != nil {
-			s.Log.Warn("delete recording segment", "path", path, "start", seg.Start, "err", err)
-		}
+	if _, err := recordings.DeleteBroadcast(ctx, s.MTX, b); err != nil {
+		s.Log.Warn("delete recording", "broadcast", b.ID, "err", err)
 	}
 }
 
@@ -815,24 +807,37 @@ func (s *Server) memberChatBan(w http.ResponseWriter, r *http.Request) {
 // --- Settings & activity ------------------------------------------------------
 
 func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
+	s.ok(w, r, views.Settings(s.page(w, r, "Settings"), s.settingsData(r)))
+}
+
+func (s *Server) settingsData(r *http.Request) views.SettingsData {
 	ctx := r.Context()
 	tiers, _ := s.Store.Tiers(ctx, true)
 	_, mtxErr := s.MTX.Paths(ctx)
 	budget, hardCap := s.Live.Budget()
 	wh := s.Billing.Webhook()
-	s.ok(w, r, views.Settings(s.page(w, r, "Settings"), views.SettingsData{
+	st := s.Billing.Status(ctx)
+	return views.SettingsData{
 		CanChangeCurrency: len(tiers) == 0,
 		Currencies:        []string{"usd", "eur", "gbp", "cad", "aud", "brl", "jpy"},
 		Stripe:            s.Billing.Enabled(),
 		Webhook: views.WebhookInfo{URL: s.Cfg.URL("/webhooks/stripe"), Events: billing.WebhookEvents,
 			Manual: wh.Manual, EndpointID: wh.EndpointID, Err: wh.Err},
-		SMTP:          s.Cfg.SMTP.Enabled(),
-		MediaMTXError: errString(mtxErr),
-		Budget:        budget,
-		HardCap:       hardCap,
-		Retention:     s.Cfg.Limits.RecordingRetentionDays,
-		MaxChannels:   s.Cfg.Limits.MaxChannels,
-	}))
+		SMTP:             s.Cfg.SMTP.Enabled(),
+		MediaMTXError:    errString(mtxErr),
+		Budget:           budget,
+		HardCap:          hardCap,
+		Retention:        s.Cfg.Limits.RecordingRetentionDays,
+		MaxChannels:      s.Cfg.Limits.MaxChannels,
+		IsOwner:          currentUser(r).IsOwner(),
+		StripeEnv:        s.Cfg.Stripe.Enabled(),
+		StripeAccount:    st.AccountID,
+		StripeLive:       st.Live,
+		StripeSaved:      st.Saved,
+		StripeUnreadable: st.Unreadable,
+		SwitchPending:    st.SwitchPending,
+		Resync:           s.Billing.LastResync(ctx),
+	}
 }
 
 func errString(err error) string {
@@ -878,6 +883,144 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 	s.invalidateSite()
 	s.audit(r, "settings.update", "", "")
 	s.redirectFlash(w, r, "/studio/settings", "ok", "Settings saved.")
+}
+
+// studioKey guards the routes that change the Stripe key saved in the
+// studio: owner-only, and gone while STRIPE_SECRET_KEY decides instead.
+func (s *Server) studioKey(h http.HandlerFunc) http.HandlerFunc {
+	return s.owner(func(w http.ResponseWriter, r *http.Request) {
+		if s.Cfg.Stripe.Enabled() {
+			s.notFound(w, r)
+			return
+		}
+		h(w, r)
+	})
+}
+
+func keyMessage(err error) string {
+	switch {
+	case errors.Is(err, billing.ErrKeyFormat):
+		return "That isn't a Stripe secret key. It starts with sk_live_ or sk_test_ (rk_ for a restricted key)."
+	case errors.Is(err, billing.ErrKeyRejected):
+		return "Stripe didn't accept that key. Copy it again from your Stripe dashboard."
+	case errors.Is(err, billing.ErrKeyNoAccount):
+		return "That restricted key can't read the account it belongs to. Give it read access to account details, or use the secret key."
+	}
+	return "Couldn't reach Stripe to check the key. Try again in a moment."
+}
+
+func modeName(live bool) string {
+	if live {
+		return "live mode"
+	}
+	return "test mode"
+}
+
+func (s *Server) stripeKeySave(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	key := r.FormValue("key")
+	refuse := func(status int, msg string, confirm bool) {
+		d := s.settingsData(r)
+		d.KeyError, d.ConfirmSwitch = msg, confirm
+		s.render(w, r, status, views.Settings(s.page(w, r, "Settings"), d))
+	}
+	info, err := s.Billing.CheckKey(ctx, key)
+	if err != nil {
+		if !errors.Is(err, billing.ErrKeyFormat) && !errors.Is(err, billing.ErrKeyRejected) && !errors.Is(err, billing.ErrKeyNoAccount) {
+			s.Log.Warn("check stripe key", "err", err)
+		}
+		refuse(http.StatusUnprocessableEntity, keyMessage(err), false)
+		return
+	}
+	if r.FormValue("confirm_switch") == "" {
+		switching, err := s.Billing.IsSwitch(ctx, info)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if switching {
+			// The key isn't echoed back into the page: the owner pastes it again.
+			refuse(http.StatusConflict, "", true)
+			return
+		}
+	}
+	err = s.Billing.SaveKey(ctx, key, info)
+	s.audit(r, "stripe.key_save", info.AccountID, modeName(info.Live))
+	if err != nil {
+		s.Log.Error("save stripe key", "err", err)
+		s.redirectFlash(w, r, "/studio/settings", "error", "Couldn't finish setting up the key: "+err.Error())
+		return
+	}
+	s.redirectFlash(w, r, "/studio/settings", "ok", "Stripe key saved. Payments are on.")
+}
+
+func (s *Server) stripeKeyRemove(w http.ResponseWriter, r *http.Request) {
+	if err := s.Billing.RemoveKey(r.Context()); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "stripe.key_remove", "", "")
+	s.redirectFlash(w, r, "/studio/settings", "ok", "Stripe key removed. Payments are off.")
+}
+
+// stripeSwitch finishes moving onto the account or mode of a key that
+// changed while the site was down.
+func (s *Server) stripeSwitch(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	key := s.Cfg.Stripe.SecretKey
+	if key == "" {
+		key, _ = s.Billing.StoredKey(ctx)
+	}
+	if key == "" || !s.Billing.Status(ctx).SwitchPending {
+		http.Redirect(w, r, "/studio/settings", http.StatusSeeOther)
+		return
+	}
+	info, err := s.Billing.CheckKey(ctx, key)
+	if err != nil {
+		s.redirectFlash(w, r, "/studio/settings", "error", keyMessage(err))
+		return
+	}
+	err = s.Billing.FinishSwitch(ctx, info)
+	s.audit(r, "stripe.switch", info.AccountID, modeName(info.Live))
+	if err != nil {
+		s.Log.Error("finish stripe switch", "err", err)
+		s.redirectFlash(w, r, "/studio/settings", "error", "Couldn't finish switching: "+err.Error())
+		return
+	}
+	s.redirectFlash(w, r, "/studio/settings", "ok", "Switched. Your tiers were recreated on the new account.")
+}
+
+func (s *Server) stripeResync(w http.ResponseWriter, r *http.Request) {
+	s.resync(w, r, false)
+}
+
+func (s *Server) stripeResyncForce(w http.ResponseWriter, r *http.Request) {
+	if r.FormValue("confirm") == "" {
+		s.redirectFlash(w, r, "/studio/settings", "error", "Tick the box to confirm ending those memberships.")
+		return
+	}
+	s.resync(w, r, true)
+}
+
+func (s *Server) resync(w http.ResponseWriter, r *http.Request, force bool) {
+	res, err := s.Billing.Resync(r.Context(), force)
+	if errors.Is(err, billing.ErrDisabled) {
+		s.redirectFlash(w, r, "/studio/settings", "error", "Payments are off.")
+		return
+	}
+	action := "stripe.resync"
+	if force {
+		action = "stripe.resync_force"
+	}
+	s.audit(r, action, "", fmt.Sprintf("%d synced, %d ended, %d held", res.Synced, res.Ended, res.Held))
+	switch {
+	case err != nil:
+		s.redirectFlash(w, r, "/studio/settings", "error", "The resync stopped: "+res.Err)
+	case res.Held > 0:
+		s.redirectFlash(w, r, "/studio/settings", "error", fmt.Sprintf("Stripe no longer has %d active memberships; none were ended.", res.Held))
+	default:
+		s.redirectFlash(w, r, "/studio/settings", "ok", fmt.Sprintf("Resynced with Stripe: %d synced, %d ended.", res.Synced, res.Ended))
+	}
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {

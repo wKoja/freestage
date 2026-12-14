@@ -23,8 +23,11 @@ services:
       MEDIAMTX_HLS_URL: http://mediamtx:8888
       MEDIAMTX_WEBRTC_URL: http://mediamtx:8889
       MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
+      # Read-only: freestage measures recordings here; MediaMTX deletes them.
+      FREESTAGE_RECORDINGS_DIR: /recordings
     volumes:
       - freestage-data:/data
+      - recordings:/recordings:ro
     ports:
       # For your own TLS proxy on this host, so only the proxy can reach it
       # (FREESTAGE_TRUST_PROXY trusts whoever connects here). Set FREESTAGE_BIND

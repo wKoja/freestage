@@ -154,6 +154,25 @@ func (s *Store) ExpireRecordings(ctx context.Context, startedBefore time.Time) e
 	return err
 }
 
+// AllBroadcasts lists every broadcast, oldest first, to tell which recording
+// segments belong to one.
+func (s *Store) AllBroadcasts(ctx context.Context) ([]Broadcast, error) {
+	return s.queryBroadcasts(ctx, `ORDER BY b.started_at`)
+}
+
+// RecordedBroadcastsOldestFirst lists ended broadcasts that still have a
+// recording, oldest first.
+func (s *Store) RecordedBroadcastsOldestFirst(ctx context.Context, limit int) ([]Broadcast, error) {
+	return s.queryBroadcasts(ctx, `WHERE b.recorded = 1 AND b.ended_at IS NOT NULL ORDER BY b.started_at LIMIT ?`, limit)
+}
+
+// ClearRecorded marks a broadcast's recording as gone, as retention expiry
+// does; the broadcast itself stays.
+func (s *Store) ClearRecorded(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE broadcasts SET recorded = 0 WHERE id = ?`, id)
+	return err
+}
+
 func (s *Store) SetBroadcastTitle(ctx context.Context, id int64, title string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE broadcasts SET title = ? WHERE id = ?`, title, id)
 	return err

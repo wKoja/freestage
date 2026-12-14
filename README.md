@@ -125,7 +125,8 @@ for the widest playback support, at a bitrate your audience can handle (4–6 Mb
 
 Members pay **you**, through your own Stripe account. Freestage takes no cut.
 
-1. Set `STRIPE_SECRET_KEY` and restart. Freestage registers its own webhook endpoint at
+1. Paste your secret key (or a restricted key) under *Studio → Settings → Payments*. No
+   restart needed. Freestage registers its own webhook endpoint at
    `FREESTAGE_PUBLIC_URL/webhooks/stripe` with the events it needs, and keeps it in
    shape on every start. *Studio → Settings* shows its status. This needs a public
    `https://` address. On a laptop, use `stripe listen --forward-to
@@ -142,6 +143,20 @@ Members pay **you**, through your own Stripe account. Freestage takes no cut.
 Changing a tier's price creates a new Stripe price. Existing members stay on the price
 they joined at. Receipts, failed-payment retries and tax follow your Stripe settings.
 
+**The key.** Only the owner can save or remove it. It's stored encrypted with the
+instance secret (`FREESTAGE_SECRET`, or `secret.key` in the data folder): if that
+changes, the studio asks for the key again. `STRIPE_SECRET_KEY` in the environment wins
+over the studio. A key for another Stripe account, or live instead of test, asks for
+confirmation first: tiers are recreated on the new account, and memberships billed
+through the previous one end here (cancel them in the previous account too, or Stripe
+keeps billing them). If `STRIPE_SECRET_KEY` changes to another account or mode, the
+studio offers *Finish switching* and ends nothing until you do.
+
+**Resync.** Once a day, after a key is saved, and from *Settings*, Freestage reads every
+subscription on the account and mirrors it. Memberships Stripe no longer has are ended,
+unless that would end at least 5 and more than half of them: then none are ended and
+the studio asks you to check the key.
+
 ## Configuration
 
 Everything is set by environment variables. [`.env.example`](.env.example) documents
@@ -156,15 +171,19 @@ each one. The ones you'll most likely change:
 | `FREESTAGE_ADDR` | `:8080` | Plain-HTTP listen address. With `FREESTAGE_ACME_DOMAIN` it serves only MediaMTX's auth hook and `/healthz`; keep it off public interfaces |
 | `FREESTAGE_ACME_DOMAIN` | — | Serve HTTPS with Let's Encrypt |
 | `FREESTAGE_TRUST_PROXY` | `false` | Read client IPs from `X-Forwarded-For` sent by your proxy: `true` for one on this host or a private network, or its addresses / CIDR ranges, comma-separated |
-| `STRIPE_SECRET_KEY` | — | Memberships; the webhook is registered automatically |
+| `STRIPE_SECRET_KEY` | — | Memberships; the webhook is registered automatically. Instead, the owner can paste the key in the studio; when set, this wins |
 | `STRIPE_WEBHOOK_SECRET` | — | Only for a webhook endpoint you added by hand |
 | `SMTP_URL`, `MAIL_FROM` | — | Email; without these, emails are only logged |
 | `FREESTAGE_EGRESS_BUDGET_GB` / `_HARD_CAP` | `0` / `false` | Monthly delivery budget with alerts, optionally enforced |
 | `FREESTAGE_RECORDING_RETENTION_DAYS` | `30` | `0` keeps recordings forever |
+| `FREESTAGE_RECORDINGS_DIR` | — (`/recordings` in Docker Compose) | The folder MediaMTX records into, read-only: *Broadcasts* shows its size |
+| `FREESTAGE_RECORDING_MAX_GB` | `0` (no cap) | Cap on that folder, in GiB: the oldest recordings are deleted to stay under it (each broadcast stays listed). A show is kept for 24 hours after it ends, even over the cap. Needs `FREESTAGE_RECORDINGS_DIR` |
+| `FREESTAGE_RECORDING_MIN_FREE_GB` | `0` (off) | Delete the oldest recordings while the disk has less than this free, recent shows included. Needs `FREESTAGE_RECORDINGS_DIR` |
 | `FREESTAGE_MAX_CHANNELS` | `0` (unlimited) | |
 | `FREESTAGE_MAX_CONNECTIONS` | `5000` | Chat sockets plus live-status streams held at once (a watching page holds two). The last fifth is kept for staff and members; each address may hold 256 and each account 16. Past a limit, pages check live status every 15 s and chat retries |
 | `FREESTAGE_METRICS_TOKEN` | — | Bearer token for `/metrics`; unset = `/metrics` is off |
 | `FREESTAGE_SOURCE_URL` | release builds: their repository; source builds: none | Footer link to the source; point it at your fork if you change the code |
+| `FREESTAGE_SETUP_CODE` | none: a random code is printed in the log | First-run setup code (8–64 letters and digits), for sending a claim link: `/setup?code=…&email=…&site_name=…` fills the form in. Not logged |
 
 Site name, tagline, about text, accent colour, currency, tiers and channels are edited in
 the studio.

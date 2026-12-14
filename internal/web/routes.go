@@ -92,6 +92,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /studio/members/{id}/chat-ban", s.staff(s.memberChatBan))
 	mux.HandleFunc("GET /studio/settings", s.admin(s.settingsPage))
 	mux.HandleFunc("POST /studio/settings", s.admin(s.settingsSave))
+	mux.HandleFunc("POST /studio/settings/stripe", s.studioKey(s.stripeKeySave))
+	mux.HandleFunc("POST /studio/settings/stripe/remove", s.studioKey(s.stripeKeyRemove))
+	mux.HandleFunc("POST /studio/settings/stripe/switch", s.owner(s.stripeSwitch))
+	mux.HandleFunc("POST /studio/settings/stripe/resync", s.admin(s.stripeResync))
+	mux.HandleFunc("POST /studio/settings/stripe/resync-force", s.owner(s.stripeResyncForce))
 	mux.HandleFunc("GET /studio/activity", s.admin(s.activity))
 	mux.HandleFunc("POST /studio/activity/read", s.admin(s.markRead))
 

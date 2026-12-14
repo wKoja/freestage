@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stripe/stripe-go/v87"
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/term"
 
@@ -38,6 +37,8 @@ import (
 	"freestage/internal/mail"
 	"freestage/internal/mtx"
 	"freestage/internal/playback"
+	"freestage/internal/recordings"
+	"freestage/internal/sealed"
 	"freestage/internal/store"
 	"freestage/internal/web"
 )
@@ -116,11 +117,6 @@ func serve() error {
 	mc := mtx.New(cfg.MediaMTX.APIURL, cfg.MediaMTX.Secret)
 	acc := access.NewService(st)
 
-	var sc *stripe.Client
-	if cfg.Stripe.Enabled() {
-		sc = billing.NewStripeClient(cfg.Stripe.SecretKey, "", log)
-	}
-
 	var sender mail.Sender = mail.LogSender{Log: log}
 	if cfg.SMTP.Enabled() {
 		if sender, err = mail.NewSMTPSender(cfg.SMTP.URL, cfg.SMTP.From); err != nil {
@@ -137,8 +133,22 @@ func serve() error {
 		}
 	}
 	bill := &billing.Service{
-		Store: st, Stripe: sc, WebhookSecret: cfg.Stripe.WebhookSecret, Access: acc, Log: log,
-		URL: cfg.URL, SiteName: ev.siteName, Notify: notify,
+		Store: st, WebhookSecret: cfg.Stripe.WebhookSecret, Access: acc, Log: log,
+		URL: cfg.URL, SiteName: ev.siteName, Notify: notify, SettingsKey: sealed.Key(cfg.Secret), Background: ctx,
+	}
+	if err := bill.MigrateSettings(ctx); err != nil {
+		return err
+	}
+	// STRIPE_SECRET_KEY wins over a key saved in the studio.
+	stripeKey := cfg.Stripe.SecretKey
+	if stripeKey == "" {
+		var readable bool
+		if stripeKey, readable = bill.StoredKey(ctx); !readable {
+			log.Warn("the Stripe key saved in the studio can't be read (the instance secret changed); payments are off until it is entered again")
+		}
+	}
+	if stripeKey != "" {
+		bill.SetClient(billing.NewStripeClient(stripeKey, "", log))
 	}
 
 	retention := "0s"
@@ -170,11 +180,12 @@ func serve() error {
 		}}
 	ev.chat = hub
 
+	ev.prune = &recordings.Pruner{Dir: cfg.RecordingsDir, MaxBytes: cfg.Limits.RecordingMaxBytes(),
+		MinFreeBytes: cfg.Limits.RecordingMinFreeBytes(), Store: st, MTX: mc, Notify: notify, Log: log}
+
 	srv.Live, srv.Proxy, srv.Billing, srv.Chat = tracker, proxy, bill, hub
 	if owner, err := st.HasOwner(ctx); err == nil && !owner {
-		srv.SetupCode = auth.NewCode(8)
-		log.Warn("no owner account yet — open the site and use this setup code",
-			"url", cfg.URL("/setup"), "code", srv.SetupCode)
+		srv.SetupCode = openSetup(cfg, log)
 	}
 	if err := srv.Init(); err != nil {
 		return err
@@ -182,9 +193,14 @@ func serve() error {
 
 	go tracker.Run(ctx)
 	go (&mail.Worker{Store: st, Sender: sender, Log: log}).Run(ctx)
-	go housekeeping(ctx, st, cfg.Limits.RecordingRetentionDays, log)
+	go housekeeping(ctx, st, bill, ev.prune, cfg.Limits.RecordingRetentionDays, log)
 	if bill.Enabled() {
-		go registerWebhook(ctx, bill, log)
+		go bill.KeepWebhookRegistered(ctx)
+		go func() {
+			if err := bill.NoteStartupKey(ctx, stripeKey); err != nil && ctx.Err() == nil {
+				log.Error("check the stripe key's account", "err", err)
+			}
+		}()
 	}
 
 	return listen(ctx, cfg, srv.Handler(), srv.InternalHandler(), log)
@@ -250,30 +266,7 @@ func listen(ctx context.Context, cfg *config.Config, h, internal http.Handler, l
 	return nil
 }
 
-// registerWebhook sets up the Stripe webhook endpoint, retrying while Stripe
-// is unreachable. Until it succeeds Stripe holds events and redelivers them.
-func registerWebhook(ctx context.Context, bill *billing.Service, log *slog.Logger) {
-	wait := time.Minute
-	for {
-		err := bill.RegisterWebhook(ctx)
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-		if errors.Is(err, billing.ErrWebhookAddress) {
-			log.Warn("stripe webhook not registered", "err", err)
-			return
-		}
-		log.Error("register stripe webhook", "err", err, "retry_in", wait)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		wait = min(wait*2, 30*time.Minute)
-	}
-}
-
-func housekeeping(ctx context.Context, st *store.Store, retentionDays int, log *slog.Logger) {
+func housekeeping(ctx context.Context, st *store.Store, bill *billing.Service, prune *recordings.Pruner, retentionDays int, log *slog.Logger) {
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
 	for {
@@ -288,12 +281,24 @@ func housekeeping(ctx context.Context, st *store.Store, retentionDays int, log *
 		}
 		_ = st.PurgeSentMail(ctx, 30*24*time.Hour)
 		_ = st.PurgeChat(ctx, 180*24*time.Hour)
+		if err := prune.Run(ctx); err != nil && ctx.Err() == nil {
+			log.Error("prune recordings", "err", err)
+		}
+		if bill.Enabled() && resyncDue(bill.LastResync(ctx), time.Now()) {
+			_, _ = bill.Resync(ctx, false) // logged and shown in the studio
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 	}
+}
+
+// resyncDue says whether housekeeping should mirror Stripe again: daily, and
+// hourly while the last run failed.
+func resyncDue(last billing.ResyncResult, now time.Time) bool {
+	return last.At.IsZero() || last.Err != "" || now.Sub(last.At) >= 24*time.Hour
 }
 
 // --- user ----------------------------------------------------------------

@@ -309,7 +309,8 @@ func (s *Server) setupForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.ok(w, r, views.Setup(s.page(w, r, "Set up your site"), form(r, "")))
+	// A claim link (/setup?code=…&email=…&site_name=…) fills the form in.
+	s.ok(w, r, views.Setup(s.page(w, r, "Set up your site"), form(r, "", "code", "site_name", "email")))
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -319,14 +320,14 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(msg string) {
 		s.render(w, r, http.StatusUnprocessableEntity,
-			views.Setup(s.page(w, r, "Set up your site"), form(r, msg, "site_name", "name", "email")))
+			views.Setup(s.page(w, r, "Set up your site"), form(r, msg, "code", "site_name", "name", "email")))
 	}
 	if !s.loginLimiter.Allow("setup:" + s.clientKey(r)) {
 		fail("Too many attempts. Wait a few minutes.")
 		return
 	}
 	if s.SetupCode == "" || !auth.Equal(strings.ToUpper(strings.TrimSpace(r.FormValue("code"))), s.SetupCode) {
-		fail("That setup code is wrong. It's printed in the server log when the server starts.")
+		fail("That setup code is wrong. Use the code from your setup link, or the one printed in the server log when the server starts.")
 		return
 	}
 	email := strings.TrimSpace(r.FormValue("email"))

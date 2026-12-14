@@ -38,6 +38,18 @@ func (s *Store) SetSettings(ctx context.Context, kv map[string]string) error {
 	})
 }
 
+// DeleteSettings removes keys; missing ones are ignored.
+func (s *Store) DeleteSettings(ctx context.Context, keys ...string) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		for _, k := range keys {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // ClaimSetting sets key only if it is absent, reporting whether it was set.
 // Used as a once-only latch, e.g. for monthly budget alerts.
 func (s *Store) ClaimSetting(ctx context.Context, key, value string) (bool, error) {

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,52 @@ func TestUnsetSourceURLMeansNoLink(t *testing.T) {
 	}
 	if c.SourceURL != "" {
 		t.Fatalf("source builds link to %q", c.SourceURL)
+	}
+}
+
+// FREESTAGE_SETUP_CODE lets an operator (Freestage Cloud) set the first-run
+// code and send it in a claim link: letters and digits, 8 to 64 of them.
+func TestSetupCodeMustBeLettersAndDigits(t *testing.T) {
+	for _, bad := range []string{"short", "has space 123", strings.Repeat("A", 65), "dash-ed-code"} {
+		t.Setenv("FREESTAGE_SETUP_CODE", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("FREESTAGE_SETUP_CODE=%q was accepted", bad)
+		}
+	}
+	t.Setenv("FREESTAGE_SETUP_CODE", "Claim2026Abc")
+	if c, err := Load(); err != nil || c.SetupCode != "CLAIM2026ABC" {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	t.Setenv("FREESTAGE_SETUP_CODE", "")
+	if c, err := Load(); err != nil || c.SetupCode != "" {
+		t.Fatalf("unset: got %+v, %v", c, err)
+	}
+}
+
+// The recording storage limit is opt-in and needs the folder MediaMTX
+// records into, to measure it.
+func TestRecordingLimitNeedsTheFolder(t *testing.T) {
+	t.Setenv("FREESTAGE_RECORDINGS_DIR", "")
+	t.Setenv("FREESTAGE_RECORDING_MAX_GB", "")
+	t.Setenv("FREESTAGE_RECORDING_MIN_FREE_GB", "")
+	if c, err := Load(); err != nil || c.RecordingsDir != "" || c.Limits.RecordingMaxGB != 0 || c.Limits.RecordingMinFreeGB != 0 {
+		t.Fatalf("unset: %+v, %v", c, err)
+	}
+	t.Setenv("FREESTAGE_RECORDING_MAX_GB", "50")
+	if _, err := Load(); err == nil {
+		t.Fatal("a cap without FREESTAGE_RECORDINGS_DIR was accepted")
+	}
+	t.Setenv("FREESTAGE_RECORDINGS_DIR", "/recordings")
+	t.Setenv("FREESTAGE_RECORDING_MIN_FREE_GB", "5")
+	c, err := Load()
+	if err != nil || c.RecordingsDir != "/recordings" || c.Limits.RecordingMaxGB != 50 || c.Limits.RecordingMinFreeGB != 5 {
+		t.Fatalf("set: %+v, %v", c, err)
+	}
+	if c.Limits.RecordingMaxBytes() != 50<<30 || c.Limits.RecordingMinFreeBytes() != 5<<30 {
+		t.Fatalf("bytes: %d, %d", c.Limits.RecordingMaxBytes(), c.Limits.RecordingMinFreeBytes())
+	}
+	t.Setenv("FREESTAGE_RECORDING_MAX_GB", "-1")
+	if _, err := Load(); err == nil {
+		t.Fatal("a negative cap was accepted")
 	}
 }

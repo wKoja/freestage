@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stripe/stripe-go/v87"
@@ -46,8 +47,7 @@ var (
 )
 
 type Service struct {
-	Store  *store.Store
-	Stripe *stripe.Client // nil when payments are not configured
+	Store *store.Store
 	// WebhookSecret verifies events from an endpoint the creator added by hand
 	// (STRIPE_WEBHOOK_SECRET). When empty, RegisterWebhook creates the endpoint
 	// and keeps its secret instead.
@@ -60,13 +60,32 @@ type Service struct {
 	SiteName func(ctx context.Context) string
 	// Notify tells staff about something that happened.
 	Notify func(ctx context.Context, kind, text, link string)
+	// SettingsKey encrypts the secrets kept in settings (see package sealed).
+	SettingsKey []byte
+	// APIBase is Stripe's API address, empty for the real one; tests point it
+	// at a fake.
+	APIBase string
+	// Background lives as long as the app. Work a request starts but
+	// shouldn't wait for (registering the webhook) runs on it.
+	Background context.Context
 
-	mu      sync.Mutex
-	webhook WebhookStatus
-	secret  string // signing secret of the endpoint RegisterWebhook manages
+	stripe   atomic.Pointer[stripe.Client] // nil when payments are not configured
+	resyncMu sync.Mutex                    // one resync at a time
+	regMu    sync.Mutex                    // one webhook registration at a time
+	keyMu    sync.Mutex                    // one key change (save, remove, switch) at a time
+	mu       sync.Mutex
+	webhook  WebhookStatus
+	secret   string // signing secret of the endpoint RegisterWebhook manages
 }
 
-func (s *Service) Enabled() bool { return s.Stripe != nil }
+func (s *Service) Enabled() bool { return s.client() != nil }
+
+// client is the Stripe client for the creator's account, or nil. Read it once
+// per operation: the studio can swap it at any time.
+func (s *Service) client() *stripe.Client { return s.stripe.Load() }
+
+// SetClient switches payments to another Stripe client, or off with nil.
+func (s *Service) SetClient(c *stripe.Client) { s.stripe.Store(c) }
 
 // NewStripeClient builds an SDK client for the creator's account. baseURL is
 // empty for Stripe itself; tests point it at a fake.
@@ -138,7 +157,7 @@ func (in TierInput) Validate(currency string) error {
 	return nil
 }
 
-func (s *Service) createProduct(ctx context.Context, name, description string, tierID int64) (*stripe.Product, error) {
+func createProduct(ctx context.Context, c *stripe.Client, name, description string, tierID int64) (*stripe.Product, error) {
 	p := &stripe.ProductCreateParams{Name: stripe.String(name)}
 	if description != "" {
 		p.Description = stripe.String(description)
@@ -146,34 +165,35 @@ func (s *Service) createProduct(ctx context.Context, name, description string, t
 	if tierID != 0 {
 		p.AddMetadata("freestage_tier_id", strconv.FormatInt(tierID, 10))
 	}
-	return s.Stripe.V1Products.Create(ctx, p)
+	return c.V1Products.Create(ctx, p)
 }
 
-func (s *Service) updateProduct(ctx context.Context, t *store.Tier, active bool) error {
+func updateProduct(ctx context.Context, c *stripe.Client, t *store.Tier, active bool) error {
 	p := &stripe.ProductUpdateParams{Name: stripe.String(t.Name), Active: stripe.Bool(active)}
 	if t.Description != "" {
 		p.Description = stripe.String(t.Description)
 	} else {
 		p.UnsetFields = []stripe.ProductUpdateParamsUnsetField{stripe.ProductUpdateParamsUnsetFieldDescription}
 	}
-	_, err := s.Stripe.V1Products.Update(ctx, t.StripeProductID, p)
+	_, err := c.V1Products.Update(ctx, t.StripeProductID, p)
 	return err
 }
 
-func (s *Service) archivePrice(ctx context.Context, id string) error {
-	_, err := s.Stripe.V1Prices.Update(ctx, id, &stripe.PriceUpdateParams{Active: stripe.Bool(false)})
+func archivePrice(ctx context.Context, c *stripe.Client, id string) error {
+	_, err := c.V1Prices.Update(ctx, id, &stripe.PriceUpdateParams{Active: stripe.Bool(false)})
 	return err
 }
 
 // CreateTier creates a tier and its Stripe product and prices.
 func (s *Service) CreateTier(ctx context.Context, in TierInput, currency string) (*store.Tier, error) {
-	if !s.Enabled() {
+	c := s.client()
+	if c == nil {
 		return nil, ErrDisabled
 	}
 	if err := in.Validate(currency); err != nil {
 		return nil, err
 	}
-	prod, err := s.createProduct(ctx, in.Name, in.Description, 0)
+	prod, err := createProduct(ctx, c, in.Name, in.Description, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -184,13 +204,14 @@ func (s *Service) CreateTier(ctx context.Context, in TierInput, currency string)
 	if err != nil {
 		return nil, err
 	}
-	return t, s.syncPrices(ctx, t)
+	return t, s.syncPrices(ctx, c, t)
 }
 
 // UpdateTier saves changes. A changed price creates a new Stripe price and
 // retires the old one; existing members stay on the price they signed up at.
 func (s *Service) UpdateTier(ctx context.Context, id int64, in TierInput) error {
-	if !s.Enabled() {
+	c := s.client()
+	if c == nil {
 		return ErrDisabled
 	}
 	t, err := s.Store.TierByID(ctx, id)
@@ -207,18 +228,18 @@ func (s *Service) UpdateTier(ctx context.Context, id int64, in TierInput) error 
 	t.Name, t.Description, t.Perks, t.Rank = in.Name, in.Description, in.Perks, in.Rank
 	t.MonthlyCents, t.YearlyCents = in.MonthlyCents, in.YearlyCents
 	if t.StripeProductID == "" {
-		prod, err := s.createProduct(ctx, t.Name, t.Description, t.ID)
+		prod, err := createProduct(ctx, c, t.Name, t.Description, t.ID)
 		if err != nil {
 			return err
 		}
 		t.StripeProductID = prod.ID
-	} else if err := s.updateProduct(ctx, t, true); err != nil {
+	} else if err := updateProduct(ctx, c, t, true); err != nil {
 		return err
 	}
 	if err := s.Store.UpdateTier(ctx, t); err != nil {
 		return err
 	}
-	return s.syncPrices(ctx, t)
+	return s.syncPrices(ctx, c, t)
 }
 
 // ArchiveTier stops selling a tier. Current members keep it until they cancel.
@@ -227,10 +248,10 @@ func (s *Service) ArchiveTier(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if s.Enabled() && t.StripeProductID != "" {
+	if c := s.client(); c != nil && t.StripeProductID != "" {
 		for _, iv := range []string{"month", "year"} {
 			if p, err := s.Store.ActiveTierPrice(ctx, t.ID, iv); err == nil {
-				if err := s.archivePrice(ctx, p.StripePriceID); err != nil {
+				if err := archivePrice(ctx, c, p.StripePriceID); err != nil {
 					return err
 				}
 				if err := s.Store.DeactivateTierPrice(ctx, p.StripePriceID); err != nil {
@@ -238,15 +259,24 @@ func (s *Service) ArchiveTier(ctx context.Context, id int64) error {
 				}
 			}
 		}
-		if err := s.updateProduct(ctx, t, false); err != nil {
+		if err := updateProduct(ctx, c, t, false); err != nil {
 			return err
 		}
 	}
 	return s.Store.ArchiveTier(ctx, id)
 }
 
+func createPrice(ctx context.Context, c *stripe.Client, product, currency, interval string, amount int64) (*stripe.Price, error) {
+	return c.V1Prices.Create(ctx, &stripe.PriceCreateParams{
+		Product:    stripe.String(product),
+		UnitAmount: stripe.Int64(amount),
+		Currency:   stripe.String(currency),
+		Recurring:  &stripe.PriceCreateRecurringParams{Interval: stripe.String(interval)},
+	})
+}
+
 // syncPrices makes the active Stripe prices match the tier's amounts.
-func (s *Service) syncPrices(ctx context.Context, t *store.Tier) error {
+func (s *Service) syncPrices(ctx context.Context, c *stripe.Client, t *store.Tier) error {
 	for _, want := range []struct {
 		interval string
 		amount   int64
@@ -259,7 +289,7 @@ func (s *Service) syncPrices(ctx context.Context, t *store.Tier) error {
 			continue
 		}
 		if cur != nil {
-			if err := s.archivePrice(ctx, cur.StripePriceID); err != nil {
+			if err := archivePrice(ctx, c, cur.StripePriceID); err != nil {
 				return err
 			}
 			if err := s.Store.DeactivateTierPrice(ctx, cur.StripePriceID); err != nil {
@@ -269,12 +299,7 @@ func (s *Service) syncPrices(ctx context.Context, t *store.Tier) error {
 		if want.amount == 0 {
 			continue
 		}
-		p, err := s.Stripe.V1Prices.Create(ctx, &stripe.PriceCreateParams{
-			Product:    stripe.String(t.StripeProductID),
-			UnitAmount: stripe.Int64(want.amount),
-			Currency:   stripe.String(t.Currency),
-			Recurring:  &stripe.PriceCreateRecurringParams{Interval: stripe.String(want.interval)},
-		})
+		p, err := createPrice(ctx, c, t.StripeProductID, t.Currency, want.interval, want.amount)
 		if err != nil {
 			return err
 		}
@@ -288,7 +313,8 @@ func (s *Service) syncPrices(ctx context.Context, t *store.Tier) error {
 
 // Checkout starts a Stripe Checkout session and returns its URL.
 func (s *Service) Checkout(ctx context.Context, u *store.User, tierID int64, interval string) (string, error) {
-	if !s.Enabled() {
+	c := s.client()
+	if c == nil {
 		return "", ErrDisabled
 	}
 	if interval != "year" {
@@ -313,13 +339,13 @@ func (s *Service) Checkout(ctx context.Context, u *store.User, tierID int64, int
 			return "", ErrAlreadyMember
 		}
 	}
-	customer, err := s.ensureCustomer(ctx, u)
+	customer, err := s.ensureCustomer(ctx, c, u)
 	if err != nil {
 		return "", err
 	}
 	uid, tid := strconv.FormatInt(u.ID, 10), strconv.FormatInt(tierID, 10)
 	meta := map[string]string{"freestage_user_id": uid, "freestage_tier_id": tid}
-	sess, err := s.Stripe.V1CheckoutSessions.Create(ctx, &stripe.CheckoutSessionCreateParams{
+	sess, err := c.V1CheckoutSessions.Create(ctx, &stripe.CheckoutSessionCreateParams{
 		Mode:                stripe.String(string(stripe.CheckoutSessionModeSubscription)),
 		Customer:            stripe.String(customer),
 		LineItems:           []*stripe.CheckoutSessionCreateLineItemParams{{Price: stripe.String(price.StripePriceID), Quantity: stripe.Int64(1)}},
@@ -336,7 +362,7 @@ func (s *Service) Checkout(ctx context.Context, u *store.User, tierID int64, int
 	return sess.URL, nil
 }
 
-func (s *Service) ensureCustomer(ctx context.Context, u *store.User) (string, error) {
+func (s *Service) ensureCustomer(ctx context.Context, sc *stripe.Client, u *store.User) (string, error) {
 	if u.StripeCustomerID != "" {
 		return u.StripeCustomerID, nil
 	}
@@ -349,7 +375,7 @@ func (s *Service) ensureCustomer(ctx context.Context, u *store.User) (string, er
 	// includes the email because replaying a key with different parameters is
 	// an error, and a member may change address within the key's lifetime.
 	p.SetIdempotencyKey(fmt.Sprintf("customer-%d-%x", u.ID, emailHash(u.Email)))
-	c, err := s.Stripe.V1Customers.Create(ctx, p)
+	c, err := sc.V1Customers.Create(ctx, p)
 	if err != nil {
 		return "", err
 	}
@@ -364,10 +390,11 @@ func (s *Service) ensureCustomer(ctx context.Context, u *store.User) (string, er
 // away, so a member returning from Stripe has access before the webhook
 // arrives. The webhook still runs and is idempotent with this.
 func (s *Service) CompleteCheckout(ctx context.Context, u *store.User, sessionID string) error {
-	if !s.Enabled() || sessionID == "" {
+	c := s.client()
+	if c == nil || sessionID == "" {
 		return nil
 	}
-	sess, err := s.Stripe.V1CheckoutSessions.Retrieve(ctx, sessionID, nil)
+	sess, err := c.V1CheckoutSessions.Retrieve(ctx, sessionID, nil)
 	if err != nil {
 		return err
 	}
@@ -379,13 +406,14 @@ func (s *Service) CompleteCheckout(ctx context.Context, u *store.User, sessionID
 
 // Portal returns a Stripe customer portal URL for managing the membership.
 func (s *Service) Portal(ctx context.Context, u *store.User) (string, error) {
-	if !s.Enabled() {
+	c := s.client()
+	if c == nil {
 		return "", ErrDisabled
 	}
 	if u.StripeCustomerID == "" {
 		return "", ErrNoCustomer
 	}
-	p, err := s.Stripe.V1BillingPortalSessions.Create(ctx, &stripe.BillingPortalSessionCreateParams{
+	p, err := c.V1BillingPortalSessions.Create(ctx, &stripe.BillingPortalSessionCreateParams{
 		Customer:  stripe.String(u.StripeCustomerID),
 		ReturnURL: stripe.String(s.URL("/account")),
 	})
@@ -442,9 +470,13 @@ func (s *Service) handle(ctx context.Context, ev *stripe.Event) error {
 	if ev.Data == nil || json.Unmarshal(ev.Data.Raw, &obj) != nil || obj.ID == "" {
 		return nil
 	}
+	c := s.client()
+	if c == nil {
+		return ErrDisabled // answered 5xx: Stripe delivers it again once payments are back
+	}
 	switch ev.Type {
 	case "checkout.session.completed":
-		cs, err := s.Stripe.V1CheckoutSessions.Retrieve(ctx, obj.ID, nil)
+		cs, err := c.V1CheckoutSessions.Retrieve(ctx, obj.ID, nil)
 		if err != nil {
 			return err
 		}
@@ -471,7 +503,7 @@ func (s *Service) handle(ctx context.Context, ev *stripe.Event) error {
 		return s.SyncSubscription(ctx, obj.ID)
 
 	case "invoice.paid":
-		inv, err := s.Stripe.V1Invoices.Retrieve(ctx, obj.ID, nil)
+		inv, err := c.V1Invoices.Retrieve(ctx, obj.ID, nil)
 		if err != nil {
 			return err
 		}
@@ -502,7 +534,11 @@ func (s *Service) handle(ctx context.Context, ev *stripe.Event) error {
 
 // SyncSubscription mirrors one Stripe subscription into memberships.
 func (s *Service) SyncSubscription(ctx context.Context, id string) error {
-	sub, err := s.Stripe.V1Subscriptions.Retrieve(ctx, id, nil)
+	c := s.client()
+	if c == nil {
+		return ErrDisabled
+	}
+	sub, err := c.V1Subscriptions.Retrieve(ctx, id, nil)
 	if isNotFound(err) {
 		s.Log.Warn("stripe subscription not found", "subscription", id)
 		return nil
@@ -510,8 +546,16 @@ func (s *Service) SyncSubscription(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	_, err = s.syncSubscription(ctx, sub)
+	return err
+}
+
+// syncSubscription mirrors sub, reporting whether it is one of this site's
+// memberships (a price it sells, a member it knows).
+func (s *Service) syncSubscription(ctx context.Context, sub *stripe.Subscription) (bool, error) {
+	id := sub.ID
 	if sub.Items == nil || len(sub.Items.Data) == 0 || sub.Items.Data[0].Price == nil {
-		return nil
+		return false, nil
 	}
 	item := sub.Items.Data[0]
 	price := item.Price
@@ -525,7 +569,7 @@ func (s *Service) SyncSubscription(ctx context.Context, id string) error {
 		// A subscription to something this site does not sell (another product
 		// on the same Stripe account). Not ours; nothing to retry.
 		s.Log.Info("ignoring subscription for unknown price", "subscription", id, "price", price.ID)
-		return nil
+		return false, nil
 	}
 	var u *store.User
 	if uid, err := strconv.ParseInt(sub.Metadata["freestage_user_id"], 10, 64); err == nil {
@@ -536,7 +580,7 @@ func (s *Service) SyncSubscription(ctx context.Context, id string) error {
 	}
 	if u == nil {
 		s.Log.Warn("subscription for unknown customer", "subscription", id)
-		return nil
+		return false, nil
 	}
 	interval := "month"
 	if price.Recurring != nil && price.Recurring.Interval == stripe.PriceRecurringIntervalYear {
@@ -554,11 +598,11 @@ func (s *Service) SyncSubscription(ctx context.Context, id string) error {
 		CurrentPeriodEnd: periodEnd, CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.Access.Forget(u.ID)
 	s.announce(ctx, u, tierID, prev, status)
-	return nil
+	return true, nil
 }
 
 func grants(status string) bool {

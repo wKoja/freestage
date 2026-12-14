@@ -214,10 +214,12 @@ func (c *Client) DeletePathConf(ctx context.Context, name string) error {
 
 // Recording lists the recorded segments of one path.
 type Recording struct {
-	Name     string `json:"name"`
-	Segments []struct {
-		Start time.Time `json:"start"`
-	} `json:"segments"`
+	Name     string             `json:"name"`
+	Segments []RecordingSegment `json:"segments"`
+}
+
+type RecordingSegment struct {
+	Start time.Time `json:"start"`
 }
 
 func (c *Client) Recording(ctx context.Context, path string) (*Recording, error) {

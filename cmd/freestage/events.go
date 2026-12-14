@@ -9,6 +9,7 @@ import (
 	"freestage/internal/chat"
 	"freestage/internal/config"
 	"freestage/internal/mail"
+	"freestage/internal/recordings"
 	"freestage/internal/store"
 	"freestage/internal/web"
 )
@@ -20,11 +21,12 @@ const liveEmailCooldown = 3 * time.Hour
 // events turns broadcast lifecycle changes into notifications, chat notices
 // and emails.
 type events struct {
-	st   *store.Store
-	srv  *web.Server
-	cfg  *config.Config
-	log  *slog.Logger
-	chat *chat.Hub
+	st    *store.Store
+	srv   *web.Server
+	cfg   *config.Config
+	log   *slog.Logger
+	chat  *chat.Hub
+	prune *recordings.Pruner
 }
 
 func (e *events) siteName(ctx context.Context) string { return e.srv.SiteName(ctx) }
@@ -81,6 +83,13 @@ func (e *events) ended(ctx context.Context, ch store.Channel, b *store.Broadcast
 		ch.Title, b.Duration().Round(time.Minute), b.PeakViewers), "/studio/broadcasts")
 	if e.chat != nil {
 		e.chat.System(ch.ID, "The stream has ended. Thanks for watching!")
+	}
+	if e.prune.Enabled() {
+		go func() {
+			if err := e.prune.Run(ctx); err != nil && ctx.Err() == nil {
+				e.log.Error("prune recordings", "err", err)
+			}
+		}()
 	}
 }
 

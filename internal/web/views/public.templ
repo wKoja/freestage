@@ -300,7 +300,7 @@ templ Setup(p Page, f Form) {
 		<p class="dim">Create the owner account. The setup code is printed in the server log when Freestage starts — it proves you're the one running this server.</p>
 		<form class="form" method="post" action="/setup">
 			@errorBox(f.Error)
-			<label class="field"><span>Setup code</span><input type="text" name="code" autocomplete="off" autocapitalize="characters" required class="mono"/></label>
+			<label class="field"><span>Setup code</span><input type="text" name="code" value={ f.Value("code") } autocomplete="off" autocapitalize="characters" required class="mono"/></label>
 			<label class="field"><span>Site name</span><input type="text" name="site_name" value={ f.Value("site_name") } maxlength="80" placeholder="The name viewers see"/></label>
 			<label class="field"><span>Your name</span><input type="text" name="name" value={ f.Value("name") } autocomplete="name"/></label>
 			<label class="field"><span>Email</span><input type="email" name="email" value={ f.Value("email") } autocomplete="email" required/></label>

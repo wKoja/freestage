@@ -20,9 +20,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var setupCodePattern = regexp.MustCompile(`^[A-Z0-9]{8,64}$`)
 
 // DefaultSourceURL is where the footer's "Freestage" link points when
 // FREESTAGE_SOURCE_URL is unset: the source code this binary was built from.
@@ -38,6 +41,9 @@ type Config struct {
 	// and ingest instructions are built from it.
 	PublicURL *url.URL
 	DataDir   string
+	// RecordingsDir is the folder MediaMTX records into, read by this process
+	// to measure it for the recording storage limit. Empty turns that off.
+	RecordingsDir string
 	// Secret signs sessions-adjacent tokens (playback, setup). Generated and
 	// persisted to DataDir on first run when not supplied.
 	Secret []byte
@@ -59,6 +65,9 @@ type Config struct {
 	// AGPL-3.0 source offer, which an operator running a modified copy points
 	// at their fork. Empty renders the footer without the link.
 	SourceURL string
+	// SetupCode, when an operator sets it, is the first-run code instead of a
+	// random one printed in the log, so it can go in a claim link. Upper case.
+	SetupCode string
 
 	MediaMTX MediaMTX
 	Ingest   Ingest
@@ -118,6 +127,11 @@ type Limits struct {
 	// RecordingRetentionDays is how long MediaMTX keeps recordings. Zero keeps
 	// them forever.
 	RecordingRetentionDays int
+	// RecordingMaxGB caps the recordings folder, in GiB; the oldest
+	// recordings go first. RecordingMinFreeGB keeps that much free on its
+	// disk. Zero disables either.
+	RecordingMaxGB     int
+	RecordingMinFreeGB int
 	// MaxConnections caps the long-lived connections (chat sockets and
 	// live-status streams) the server holds in total, bounding their memory
 	// at roughly 50 kB each. Zero is unlimited.
@@ -128,16 +142,21 @@ func (l Limits) EgressBudgetBytes() int64 {
 	return int64(l.EgressBudgetGB * (1 << 30))
 }
 
+func (l Limits) RecordingMaxBytes() int64     { return int64(l.RecordingMaxGB) << 30 }
+func (l Limits) RecordingMinFreeBytes() int64 { return int64(l.RecordingMinFreeGB) << 30 }
+
 // Load reads configuration from the environment.
 func Load() (*Config, error) {
 	c := &Config{
-		Addr:         env("FREESTAGE_ADDR", ":8080"),
-		DataDir:      env("FREESTAGE_DATA_DIR", "./data"),
-		Dev:          envBool("FREESTAGE_DEV"),
-		ACMEDomain:   os.Getenv("FREESTAGE_ACME_DOMAIN"),
-		ACMEEmail:    os.Getenv("FREESTAGE_ACME_EMAIL"),
-		MetricsToken: os.Getenv("FREESTAGE_METRICS_TOKEN"),
-		SourceURL:    env("FREESTAGE_SOURCE_URL", DefaultSourceURL),
+		Addr:          env("FREESTAGE_ADDR", ":8080"),
+		DataDir:       env("FREESTAGE_DATA_DIR", "./data"),
+		RecordingsDir: strings.TrimSpace(os.Getenv("FREESTAGE_RECORDINGS_DIR")),
+		Dev:           envBool("FREESTAGE_DEV"),
+		ACMEDomain:    os.Getenv("FREESTAGE_ACME_DOMAIN"),
+		ACMEEmail:     os.Getenv("FREESTAGE_ACME_EMAIL"),
+		MetricsToken:  os.Getenv("FREESTAGE_METRICS_TOKEN"),
+		SourceURL:     env("FREESTAGE_SOURCE_URL", DefaultSourceURL),
+		SetupCode:     strings.ToUpper(strings.TrimSpace(os.Getenv("FREESTAGE_SETUP_CODE"))),
 		MediaMTX: MediaMTX{
 			APIURL:      env("MEDIAMTX_API_URL", "http://127.0.0.1:9997"),
 			HLSURL:      env("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888"),
@@ -158,6 +177,9 @@ func Load() (*Config, error) {
 	var err error
 	if c.TrustProxy, err = ParseTrustProxy(os.Getenv("FREESTAGE_TRUST_PROXY")); err != nil {
 		return nil, err
+	}
+	if c.SetupCode != "" && !setupCodePattern.MatchString(c.SetupCode) {
+		return nil, errors.New("FREESTAGE_SETUP_CODE must be 8 to 64 letters and digits")
 	}
 	if c.SourceURL != "" && !webAddress(c.SourceURL) {
 		return nil, errors.New("FREESTAGE_SOURCE_URL must be an http(s) address")
@@ -198,6 +220,14 @@ func Load() (*Config, error) {
 		MaxChannels:            envInt("FREESTAGE_MAX_CHANNELS", 0),
 		MaxConnections:         envInt("FREESTAGE_MAX_CONNECTIONS", 5000),
 		RecordingRetentionDays: envInt("FREESTAGE_RECORDING_RETENTION_DAYS", 30),
+		RecordingMaxGB:         envInt("FREESTAGE_RECORDING_MAX_GB", 0),
+		RecordingMinFreeGB:     envInt("FREESTAGE_RECORDING_MIN_FREE_GB", 0),
+	}
+	if c.Limits.RecordingMaxGB < 0 || c.Limits.RecordingMinFreeGB < 0 {
+		return nil, errors.New("FREESTAGE_RECORDING_MAX_GB and FREESTAGE_RECORDING_MIN_FREE_GB can't be negative")
+	}
+	if (c.Limits.RecordingMaxGB > 0 || c.Limits.RecordingMinFreeGB > 0) && c.RecordingsDir == "" {
+		return nil, errors.New("the recording storage limit needs FREESTAGE_RECORDINGS_DIR, the folder MediaMTX records into")
 	}
 
 	if c.MediaMTX.Secret != "" && len(c.MediaMTX.Secret) < 24 {

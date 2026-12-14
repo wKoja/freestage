@@ -37,7 +37,9 @@ func (s *Server) siteSettings(ctx context.Context) views.Site {
 	s.smu.Lock()
 	defer s.smu.Unlock()
 	if s.site != nil && time.Since(s.siteTime) < time.Minute {
-		return *s.site
+		site := *s.site
+		site.Payments = s.Billing.Enabled() // the studio can turn payments on or off at any time
+		return site
 	}
 	site := defaultSite
 	if kv, err := s.Store.Settings(ctx); err == nil {
